@@ -235,6 +235,8 @@ class LogitProcessorImpl : public LogitProcessorObj {
       for (int j = 0; j < num_token_to_process; ++j) {
         if (!generation_cfg[i]->logit_bias.empty()) {
           for (auto [token_id, bias] : generation_cfg[i]->logit_bias) {
+            TVM_FFI_ICHECK_LT(num_bias_token, max_num_token_ * vocab_size_)
+                << "Too many logit_bias entries for the logit processor buffers";
             p_pos2seq_id[num_bias_token] = token_offset + j;
             p_token_ids[num_bias_token] = token_id;
             p_token_logit_bias[num_bias_token] = bias;

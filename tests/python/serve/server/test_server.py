@@ -687,6 +687,30 @@ def test_openai_v1_completions_logit_bias(
         )
 
 
+@pytest.mark.parametrize("token_id", [-1, 1048576])
+def test_openai_v1_completions_logit_bias_invalid_token_id(
+    served_model: Tuple[str, str],  # noqa: UP006
+    launch_server,
+    token_id: int,
+):
+    # `served_model` and `launch_server` are pytest fixtures
+    # defined in conftest.py.
+
+    # A logit_bias token id outside the vocabulary used to be passed to the
+    # kernel as a raw index into the logits tensor. It must be rejected.
+    payload = {
+        "model": served_model[0],
+        "prompt": "What's the meaning of life?",
+        "max_tokens": 1,
+        "logit_bias": {token_id: -100},
+    }
+
+    response = requests.post(OPENAI_V1_COMPLETION_URL, json=payload, timeout=180)
+    # Engine-side generation config errors are not mapped to HTTP 400 yet;
+    # the test only requires that the request is not run.
+    assert response.status_code != HTTPStatus.OK
+
+
 @pytest.mark.parametrize("stream", [False, True])
 def test_openai_v1_completions_presence_frequency_penalty(
     served_model: Tuple[str, str],  # noqa: UP006
@@ -1357,6 +1381,8 @@ if __name__ == "__main__":
     test_openai_v1_completions_temperature(MODEL, None, stream=True)
     test_openai_v1_completions_logit_bias(MODEL, None, stream=False)
     test_openai_v1_completions_logit_bias(MODEL, None, stream=True)
+    test_openai_v1_completions_logit_bias_invalid_token_id(MODEL, None, token_id=-1)
+    test_openai_v1_completions_logit_bias_invalid_token_id(MODEL, None, token_id=1048576)
     test_openai_v1_completions_presence_frequency_penalty(MODEL, None, stream=False)
     test_openai_v1_completions_presence_frequency_penalty(MODEL, None, stream=True)
     test_openai_v1_completions_seed(MODEL, None)

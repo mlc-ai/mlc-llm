@@ -28,6 +28,8 @@ struct EngineCreationOutput {
   std::unique_ptr<Engine> reloaded_engine;
   EngineConfig completed_engine_config;
   GenerationConfig default_generation_cfg;
+  /*! \brief Vocabulary size of the first model, or -1 if unknown. */
+  int vocab_size = -1;
 };
 
 /*!

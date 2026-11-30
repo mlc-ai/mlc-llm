@@ -233,7 +233,7 @@ tvm::ffi::json::Object DebugConfig::AsJSON() const {
 
 /****************** GenerationConfig ******************/
 
-Result<GenerationConfig> GenerationConfig::Validate(GenerationConfig cfg) {
+Result<GenerationConfig> GenerationConfig::Validate(GenerationConfig cfg, int vocab_size) {
   using TResult = Result<GenerationConfig>;
   if (cfg->n <= 0) {
     return TResult::Error("\"n\" should be at least 1");
@@ -257,6 +257,11 @@ Result<GenerationConfig> GenerationConfig::Validate(GenerationConfig cfg) {
     return TResult::Error("\"logprobs\" must be true to support \"top_logprobs\"");
   }
   for (const auto& item : cfg->logit_bias) {
+    // Token ids are used as raw indices into the logits tensor, so they must be in range.
+    if (item.first < 0 || (vocab_size > 0 && item.first >= vocab_size)) {
+      return TResult::Error("\"logit_bias\" token id " + std::to_string(item.first) +
+                            " is out of the vocabulary range");
+    }
     double bias_value = item.second;
     if (std::fabs(bias_value) > 100.0) {
       return TResult::Error("Logit bias value should be in range [-100, 100].");
@@ -266,7 +271,8 @@ Result<GenerationConfig> GenerationConfig::Validate(GenerationConfig cfg) {
 }
 
 Result<GenerationConfig> GenerationConfig::FromJSON(const tvm::ffi::json::Object& config,
-                                                    const GenerationConfig& default_config) {
+                                                    const GenerationConfig& default_config,
+                                                    int vocab_size) {
   using TResult = Result<GenerationConfig>;
   ObjectPtr<GenerationConfigNode> n = tvm::ffi::make_object<GenerationConfigNode>();
   n->n = json::LookupOrDefault<int64_t>(config, "n", default_config->n);
@@ -358,7 +364,7 @@ Result<GenerationConfig> GenerationConfig::FromJSON(const tvm::ffi::json::Object
     }
     n->debug_config = debug_config_res.Unwrap();
   }
-  return Validate(GenerationConfig(n));
+  return Validate(GenerationConfig(n), vocab_size);
 }
 
 GenerationConfig GenerationConfig::GetDefaultFromModelConfig(
