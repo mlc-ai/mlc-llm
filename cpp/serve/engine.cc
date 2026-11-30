@@ -517,7 +517,10 @@ class EngineImpl : public Engine {
     // - Get the default generation config from the first model.
     GenerationConfig default_generation_cfg =
         GenerationConfig::GetDefaultFromModelConfig(model_configs[0]);
-    return TResult::Ok({std::move(n), std::move(engine_config), std::move(default_generation_cfg)});
+    int vocab_size = static_cast<int>(
+        json::LookupOrDefault<int64_t>(model_configs[0], "vocab_size", -1));
+    return TResult::Ok(
+        {std::move(n), std::move(engine_config), std::move(default_generation_cfg), vocab_size});
   }
 
   void Reset() final {
@@ -1058,6 +1061,7 @@ class EngineModule : public ffi::ModuleObj {
     EngineCreationOutput output = output_res.Unwrap();
     this->engine_ = std::move(output.reloaded_engine);
     this->default_generation_config_ = output.default_generation_cfg;
+    this->vocab_size_ = output.vocab_size;
   }
   /*! \brief Construct an EngineModule. */
   static ffi::Module Create() { return ffi::Module(tvm::ffi::make_object<EngineModule>()); }
@@ -1068,7 +1072,7 @@ class EngineModule : public ffi::ModuleObj {
   /*! \brief Create request with given arguments and the engine default generation config. */
   Request CreateRequest(String id, Array<Data> inputs, String generation_cfg_json_str) {
     auto config = json::ParseToJSONObject(generation_cfg_json_str);
-    auto gen_config = GenerationConfig::FromJSON(config, default_generation_config_);
+    auto gen_config = GenerationConfig::FromJSON(config, default_generation_config_, vocab_size_);
     TVM_FFI_ICHECK(gen_config.IsOk()) << gen_config.UnwrapErr();
     return Request(std::move(id), std::move(inputs), gen_config.Unwrap());
   }
@@ -1096,6 +1100,7 @@ class EngineModule : public ffi::ModuleObj {
 
   std::unique_ptr<Engine> engine_ = nullptr;
   GenerationConfig default_generation_config_;
+  int vocab_size_ = -1;
 };
 
 TVM_FFI_STATIC_INIT_BLOCK() {

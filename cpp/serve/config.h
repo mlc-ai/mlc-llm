@@ -154,17 +154,20 @@ class GenerationConfig : public ObjectRef {
  public:
   /*!
    * \brief Run validation of generation config and ensure values are in bound.
+   * \param vocab_size Vocabulary size, or -1 if unknown (then only negative ids are rejected).
    * \return The validtaed Generation config or error.
    */
-  static Result<GenerationConfig> Validate(GenerationConfig cfg);
+  static Result<GenerationConfig> Validate(GenerationConfig cfg, int vocab_size = -1);
 
   /*!
    * \brief Create generation config from JSON.
    * \param config_json The json string for generation config
    * \param default_config The default config
+   * \param vocab_size The vocabulary size, or -1 if unknown (see Validate).
    */
   static Result<GenerationConfig> FromJSON(const tvm::ffi::json::Object& config_json,
-                                           const GenerationConfig& default_config);
+                                           const GenerationConfig& default_config,
+                                           int vocab_size = -1);
 
   /*! \brief Get the default generation config from the model config. */
   static GenerationConfig GetDefaultFromModelConfig(const tvm::ffi::json::Object& json);
