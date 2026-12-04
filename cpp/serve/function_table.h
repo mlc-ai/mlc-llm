@@ -137,6 +137,7 @@ struct FunctionTable {
   Function gpu_argsort_probs_func_;
   Function gpu_sample_with_top_p_func_;
   Function gpu_sampler_take_probs_func_;
+  Function gpu_sampler_take_sampled_probs_func_;
   Function gpu_verify_draft_tokens_func_;
   Function gpu_renormalize_by_top_p_func_;
   Function nd_view_func_;
