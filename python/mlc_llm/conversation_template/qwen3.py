@@ -14,7 +14,9 @@ ConvTemplateRegistry.register_conv_template(
     Conversation(
         name="qwen3",
         system_template=f"<|im_start|>system\n{MessagePlaceholders.SYSTEM.value}<|im_end|>\n",
-        system_message="You are a helpful assistant.",
+        # The Qwen3 chat template writes no system turn unless the request has one.
+        system_message="",
+        render_empty_system_message=False,
         roles={"user": "<|im_start|>user", "assistant": "<|im_start|>assistant"},
         seps=["<|im_end|>\n"],
         role_content_sep="\n",
