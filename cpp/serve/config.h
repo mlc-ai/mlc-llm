@@ -154,7 +154,7 @@ class GenerationConfig : public ObjectRef {
  public:
   /*!
    * \brief Run validation of generation config and ensure values are in bound.
-   * \return The validtaed Generation config or error.
+   * \return The validated Generation config or error.
    */
   static Result<GenerationConfig> Validate(GenerationConfig cfg);
 
