@@ -491,7 +491,7 @@ class EngineImpl : public Engine {
     int max_num_tokens = engine_config->max_num_sequence;
     DraftTokenWorkspaceManager draft_token_workspace_manager{nullptr};
     if (engine_config->speculative_mode != SpeculativeMode::kDisable) {
-      // multiply max num_tokens by two so we can do ping-pong swaping during draft/verify process
+      // multiply max num_tokens by two so we can do ping-pong swapping during draft/verify process
       draft_token_workspace_manager =
           n->models_[0]->CreateDraftTokenWorkspaceManager(max_num_tokens * 2);
       draft_token_workspace_manager->AllocWorkspace(

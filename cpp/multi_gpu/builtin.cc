@@ -45,7 +45,7 @@ ObjectRef DispatchFunctionByGroup(tvm::ffi::AnyView vm_arg,
   int num_args = static_cast<int>(funcs_and_args[group_id].size()) - 1;
   std::vector<tvm::ffi::AnyView> packed_args(num_args);
   for (int i = 0; i < num_args; ++i) {
-    // NOTE: Need explicily define `arg` so that the argument does not
+    // NOTE: Need explicitly define `arg` so that the argument does not
     // have type code kTVMObjectRValueRefArg.
     packed_args[i] = funcs_and_args[group_id][1 + i];
   }
