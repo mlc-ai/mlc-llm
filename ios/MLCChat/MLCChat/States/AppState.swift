@@ -75,9 +75,7 @@ private extension AppState {
                 if fileManager.fileExists(atPath: modelConfigURL.path()) {
                     if let modelConfig = loadModelConfig(
                         modelConfigURL: modelConfigURL,
-                        modelLib: model.modelLib,
-                        modelID: model.modelID,
-                        estimatedVRAMReq: model.estimatedVRAMReq
+                        record: model
                     ) {
                         addModelConfig(
                             modelConfig: modelConfig,
@@ -99,9 +97,7 @@ private extension AppState {
                 if fileManager.fileExists(atPath: modelConfigFileURL.path()) {
                     if let modelConfig = loadModelConfig(
                         modelConfigURL: modelConfigFileURL,
-                        modelLib: model.modelLib,
-                        modelID: model.modelID,
-                        estimatedVRAMReq: model.estimatedVRAMReq
+                        record: model
                     ) {
                         addModelConfig(
                             modelConfig: modelConfig,
@@ -113,9 +109,7 @@ private extension AppState {
                 } else {
                     downloadConfig(
                         modelURL: URL(string: model.modelURL!),
-                        modelLib: model.modelLib,
-                        modelID: model.modelID,
-                        estimatedVRAMReq: model.estimatedVRAMReq,
+                        record: model,
                         isBuiltin: true
                     )
                 }
@@ -125,15 +119,16 @@ private extension AppState {
         }
     }
 
-    func loadModelConfig(modelConfigURL: URL, modelLib: String, modelID: String, estimatedVRAMReq: Int) -> ModelConfig? {
+    func loadModelConfig(modelConfigURL: URL, record: AppConfig.ModelRecord) -> ModelConfig? {
         do {
             assert(fileManager.fileExists(atPath: modelConfigURL.path()))
             let fileHandle = try FileHandle(forReadingFrom: modelConfigURL)
             let data = fileHandle.readDataToEndOfFile()
             var modelConfig = try jsonDecoder.decode(ModelConfig.self, from: data)
-            modelConfig.modelLib = modelLib
-            modelConfig.modelID = modelID
-            modelConfig.estimatedVRAMReq = estimatedVRAMReq
+            modelConfig.modelLib = record.modelLib
+            modelConfig.modelID = record.modelID
+            modelConfig.estimatedVRAMReq = record.estimatedVRAMReq
+            modelConfig.supportsImageInput = record.supportsImageInput
             return modelConfig
         } catch {
             showAlert(message: "Failed to resolve model config: \(error.localizedDescription)")
@@ -153,7 +148,7 @@ private extension AppState {
         }
     }
 
-    func downloadConfig(modelURL: URL?, modelLib: String, modelID: String, estimatedVRAMReq: Int, isBuiltin: Bool) {
+    func downloadConfig(modelURL: URL?, record: AppConfig.ModelRecord, isBuiltin: Bool) {
         guard let modelConfigURL = modelURL?.appending(path: "resolve").appending(path: "main").appending(path: Constants.modelConfigFileName) else {
             return
         }
@@ -186,9 +181,7 @@ private extension AppState {
             do {
                 guard let modelConfig = loadModelConfig(
                     modelConfigURL: tempFileURL,
-                    modelLib: modelLib,
-                    modelID: modelID,
-                    estimatedVRAMReq: estimatedVRAMReq
+                    record: record
                 ) else {
                     try fileManager.removeItem(at: tempFileURL)
                     return
@@ -254,7 +247,8 @@ private extension AppState {
                         modelURL: modelURL!.absoluteString,
                         modelLib: modelConfig.modelLib!,
                         estimatedVRAMReq: modelConfig.estimatedVRAMReq!,
-                        modelID: modelConfig.modelID!
+                        modelID: modelConfig.modelID!,
+                        supportsImageInput: modelConfig.supportsImageInput
                     )
                 )
             }
