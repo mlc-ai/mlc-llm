@@ -144,6 +144,9 @@ The outcome of running ``mlc_llm package`` should be as follows:
    │   └── mlc-app-config.json
    └── ...
 
+Each model record in the generated ``mlc-app-config.json`` includes
+``supports_image_input``. Apps can check this flag before offering an image picker.
+
 .. _ios-build-app:
 
 Step 4. Build iOS App

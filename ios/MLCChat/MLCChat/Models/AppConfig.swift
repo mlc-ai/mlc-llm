@@ -10,6 +10,7 @@ struct AppConfig: Codable {
         let modelLib: String
         let estimatedVRAMReq: Int
         let modelID: String
+        let supportsImageInput: Bool?
 
         enum CodingKeys: String, CodingKey {
             case modelPath = "model_path"
@@ -17,6 +18,7 @@ struct AppConfig: Codable {
             case modelLib = "model_lib"
             case estimatedVRAMReq = "estimated_vram_bytes"
             case modelID = "model_id"
+            case supportsImageInput = "supports_image_input"
         }
     }
 

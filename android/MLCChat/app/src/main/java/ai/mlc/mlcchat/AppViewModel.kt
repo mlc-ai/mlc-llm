@@ -112,6 +112,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 modelConfig.modelId = modelRecord.modelId
                 modelConfig.modelLib = modelRecord.modelLib
                 modelConfig.estimatedVramBytes = modelRecord.estimatedVramBytes
+                modelConfig.supportsImageInput = modelRecord.supportsImageInput
                 addModelConfig(modelConfig, modelRecord.modelUrl, true)
             } else {
                 downloadModelConfig(
@@ -147,7 +148,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         modelUrl,
                         modelConfig.modelId,
                         modelConfig.estimatedVramBytes,
-                        modelConfig.modelLib
+                        modelConfig.modelLib,
+                        modelConfig.supportsImageInput
                     )
                 )
             }
@@ -202,6 +204,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         modelConfig.modelId = modelRecord.modelId
                         modelConfig.modelLib = modelRecord.modelLib
                         modelConfig.estimatedVramBytes = modelRecord.estimatedVramBytes
+                        modelConfig.supportsImageInput = modelRecord.supportsImageInput
                         if (modelIdSet.contains(modelConfig.modelId)) {
                             tempFile.delete()
                             issueAlert("${modelConfig.modelId} has been used, please consider another local ID")
@@ -831,7 +834,8 @@ data class ModelRecord(
     @SerializedName("model_url") val modelUrl: String,
     @SerializedName("model_id") val modelId: String,
     @SerializedName("estimated_vram_bytes") val estimatedVramBytes: Long?,
-    @SerializedName("model_lib") val modelLib: String
+    @SerializedName("model_lib") val modelLib: String,
+    @SerializedName("supports_image_input") val supportsImageInput: Boolean? = null
 )
 
 data class ModelConfig(
@@ -841,6 +845,7 @@ data class ModelConfig(
     @SerializedName("tokenizer_files") val tokenizerFiles: List<String>,
     @SerializedName("context_window_size") val contextWindowSize: Int,
     @SerializedName("prefill_chunk_size") val prefillChunkSize: Int,
+    @SerializedName("supports_image_input") var supportsImageInput: Boolean? = null,
 )
 
 data class ParamsRecord(
