@@ -72,13 +72,17 @@ def git_describe_version():
         "--match",
         "v[0-9]*.[0-9]*.dev[0-9]*",
     ]
-    with subprocess.Popen(
-        cmd,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        cwd=PROJ_ROOT,
-    ) as proc:
-        (out, _) = proc.communicate()
+    try:
+        with subprocess.Popen(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            cwd=PROJ_ROOT,
+        ) as proc:
+            (out, _) = proc.communicate()
+    except FileNotFoundError:
+        logging.warning("git describe: Git executable not found")
+        return None, None
 
     if proc.returncode != 0:
         msg = py_str(out)
@@ -176,7 +180,6 @@ def main():
         help="Use git describe to generate development version.",
     )
     parser.add_argument("--dry-run", action="store_true")
-    pub_ver, local_ver = git_describe_version()
     opt = parser.parse_args()
     pub_ver, local_ver = None, None
     if opt.git_describe:
