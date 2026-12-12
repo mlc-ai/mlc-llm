@@ -36,7 +36,7 @@ class Gemma3TextConfig(ConfigBase):
     rms_norm_eps: float = 1e-6
     hidden_activation: Optional[str] = "gelu_pytorch_tanh"
     position_embedding_base: int = 1_000_000
-    rope_scaling: int = 0
+    rope_scaling: Optional[Dict[str, Any]] = None  # noqa: UP006
     context_window_size: int = 131_072
     prefill_chunk_size: int = 0
 
@@ -57,6 +57,13 @@ class Gemma3TextConfig(ConfigBase):
             raise ValueError('Only "False" attention_bias is supported for gemma')
         if self.position_embedding_base == 1000000 and "rope_theta" in self.kwargs:
             self.position_embedding_base = self.kwargs.pop("rope_theta")
+        if self.rope_scaling:
+            # Gemma 3 4B/12B/27B use linear RoPE scaling on the global layers.
+            rope_type = self.rope_scaling.get("rope_type", self.rope_scaling.get("type"))
+            if rope_type not in ("default", "linear"):
+                raise ValueError(f"Unsupported RoPE scaling type {rope_type} for Gemma 3")
+        else:
+            self.rope_scaling = None
         if self.context_window_size == 0:
             for name in ["max_position_embeddings", "max_sequence_length"]:
                 if name in self.kwargs:
@@ -219,9 +226,17 @@ class Gemma3Attention(nn.Module):
         self.sliding_window_pattern = config.text_config.sliding_window_pattern
         self.rope_theta_local = float(config.text_config.rope_local_base_freq)
         self.rope_theta_global = float(config.text_config.position_embedding_base)
+        # Linear RoPE scaling applies to the global layers only, as in HF Gemma 3.
+        rope_scaling = config.text_config.rope_scaling or {}
+        self.rope_scale_global = (
+            float(rope_scaling["factor"])
+            if rope_scaling.get("rope_type", rope_scaling.get("type")) == "linear"
+            else 1.0
+        )
 
-    def _rope(self, qkv: Tensor, positions: Tensor, theta: float) -> Tensor:
-        """RoPE on the q and k heads of the fused qkv, as the KV cache's fused RoPE computes it."""
+    def _rope(self, qkv: Tensor, positions: Tensor, theta: float, scale: float = 1.0) -> Tensor:
+        """RoPE on the q and k heads of the fused qkv, as the KV cache's fused RoPE computes it.
+        Positions are divided by `scale` (linear RoPE scaling)."""
         d, num_rotated_heads = self.head_dim, self.num_q_heads + self.num_kv_heads
 
         def _compute(qkv: te.Tensor, positions: te.Tensor):
@@ -229,9 +244,10 @@ class Gemma3Attention(nn.Module):
 
             def _value(b: tirx.Var, s: tirx.Var, h: tirx.Var, i: tirx.Var):
                 x = qkv[b, s, h, i]
-                freq = positions[b * seq_len + s].astype("float32") / tirx.power(
-                    theta, i * 2 % d / tirx.const(d, "float32")
-                )
+                pos = positions[b * seq_len + s].astype("float32")
+                if scale != 1.0:
+                    pos = pos / tirx.const(scale, "float32")
+                freq = pos / tirx.power(theta, i * 2 % d / tirx.const(d, "float32"))
                 rotated = tirx.if_then_else(
                     i < d // 2, -qkv[b, s, h, i + d // 2], qkv[b, s, h, i - d // 2]
                 )
@@ -262,9 +278,10 @@ class Gemma3Attention(nn.Module):
 
         qkv = op.concat([q_norm, k_norm, v_proj], dim=2)
         is_sliding = (layer_id + 1) % self.sliding_window_pattern != 0
-        qkv = self._rope(
-            qkv, positions, self.rope_theta_local if is_sliding else self.rope_theta_global
-        )
+        if is_sliding:
+            qkv = self._rope(qkv, positions, self.rope_theta_local)
+        else:
+            qkv = self._rope(qkv, positions, self.rope_theta_global, self.rope_scale_global)
 
         # Attention
         output = op.reshape(

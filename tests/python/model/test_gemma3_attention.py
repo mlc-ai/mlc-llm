@@ -3,7 +3,7 @@
 import pytest
 from tvm import relax
 
-from mlc_llm.model.gemma3.gemma3_model import Gemma3Config, Gemma3ForCausalLM
+from mlc_llm.model.gemma3.gemma3_model import Gemma3Attention, Gemma3Config, Gemma3ForCausalLM
 from mlc_llm.nn import RopeMode
 
 
@@ -42,3 +42,40 @@ def test_gemma3_layer_windows(chunk_size, expected):
     assert [kind.value for kind in args[1]] == ["mha_sliding"] * 5 + ["mha"]
     assert int(args[2].values[-1]) == 512
     assert int(args[11].value) == RopeMode.NONE
+
+
+def _text_config(**overrides):
+    return {
+        "hidden_size": 64,
+        "intermediate_size": 128,
+        "num_hidden_layers": 6,
+        "num_attention_heads": 2,
+        "num_key_value_heads": 1,
+        "head_dim": 32,
+        "sliding_window": 512,
+        **overrides,
+    }
+
+
+@pytest.mark.parametrize(
+    "rope_scaling,expected",
+    [
+        (None, 1.0),
+        # Gemma 3 4B/12B/27B checkpoints.
+        ({"factor": 8.0, "rope_type": "linear"}, 8.0),
+        ({"factor": 4.0, "type": "linear"}, 4.0),
+    ],
+)
+def test_gemma3_global_rope_linear_scaling(rope_scaling, expected):
+    config = Gemma3Config.from_dict(
+        {"text_config": _text_config(rope_scaling=rope_scaling), "vocab_size": 256}
+    )
+    attn = Gemma3Attention(config)
+    assert attn.rope_scale_global == expected
+
+
+def test_gemma3_unsupported_rope_scaling():
+    with pytest.raises(ValueError, match="Unsupported RoPE scaling type yarn"):
+        Gemma3Config.from_dict(
+            {"text_config": _text_config(rope_scaling={"rope_type": "yarn", "factor": 8.0})}
+        )
