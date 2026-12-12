@@ -4,12 +4,16 @@ from mlc_llm.protocol.conversation_protocol import Conversation, MessagePlacehol
 
 from .registry import ConvTemplateRegistry
 
-# Llama4 - same as Llama3.1 except naming has changed slightly
+# Llama4 - same as Llama3.1 except naming has changed slightly.
+# The official template only emits a system turn when a system message is given.
 ConvTemplateRegistry.register_conv_template(
     Conversation(
         name="llama-4",
-        system_template="",
+        system_template=(
+            f"<|header_start|>system<|header_end|>\n\n{MessagePlaceholders.SYSTEM.value}<|eot|>"
+        ),
         system_message="",
+        render_empty_system_message=False,
         roles={
             "user": "<|header_start|>user",
             "assistant": "<|header_start|>assistant",
@@ -25,7 +29,6 @@ ConvTemplateRegistry.register_conv_template(
             200008,
         ],  # "<|end_of_text|>", "<|eom|>", "<|eot|>"
         system_prefix_token_ids=[200000],  # "<|begin_of_text|>"
-        add_role_after_system_message=False,
     )
 )
 
