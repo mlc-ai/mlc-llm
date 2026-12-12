@@ -61,6 +61,7 @@ class AttachGPUSamplingFunc:
                     _attach_argsort_func(bb),
                     _attach_sample_with_top_p(bb),
                     _attach_take_probs_func(bb),
+                    _attach_take_sampled_probs_func(bb),
                     _attach_batch_verifier(bb),
                     _attach_renormalize_by_top_p(bb, self.target),
                 ]
@@ -417,6 +418,29 @@ def _attach_renormalize_by_top_p(bb: relax.BlockBuilder, target: tvm_tirx.target
                 )
             )
         gv = bb.emit_func_output(renormalized_probs)
+    return gv
+
+
+def _attach_take_sampled_probs_func(bb: relax.BlockBuilder):
+    batch_size = tirx.Var("batch_size", "int64")
+    num_samples = tirx.Var("num_samples", "int64")
+    vocab_size = tirx.Var("vocab_size", "int64")
+    probs = relax.Var("probs", relax.TensorType((batch_size, vocab_size), "float32"))
+    rows = relax.Var("sample_indices", relax.TensorType((num_samples,), "int32"))
+    tokens = relax.Var("sampling_results", relax.TensorType((num_samples,), "int32"))
+    with bb.function("sampler_take_sampled_probs", [probs, rows, tokens]):
+        with bb.dataflow():
+            sampled = bb.emit_te(
+                lambda probs, rows, tokens: te.compute(
+                    rows.shape, lambda i: probs[rows[i], tokens[i]], name="sampled_probs"
+                ),
+                probs,
+                rows,
+                tokens,
+                function_name_hint="take_sampled_probs",
+            )
+            result = bb.emit_output(sampled)
+        gv = bb.emit_func_output(result)
     return gv
 
 

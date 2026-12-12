@@ -274,6 +274,8 @@ void FunctionTable::_InitFunctions() {
         mod->GetFunction("sample_with_top_p", true).value_or(Function(nullptr));
     gpu_sampler_take_probs_func_ =
         mod->GetFunction("sampler_take_probs", true).value_or(Function(nullptr));
+    gpu_sampler_take_sampled_probs_func_ =
+        mod->GetFunction("sampler_take_sampled_probs", true).value_or(Function(nullptr));
     gpu_verify_draft_tokens_func_ =
         mod->GetFunction("sampler_verify_draft_tokens", true).value_or(Function(nullptr));
     gpu_renormalize_by_top_p_func_ =
