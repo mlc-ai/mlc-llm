@@ -250,7 +250,7 @@ class BatchVerifyActionObj : public EngineActionObj {
       // - Invoke model decode.
       Tensor logits =
           models_[draft_model_id_]->BatchDecode(embeddings, fully_accepted_request_internal_ids);
-      // - We explicitly synchronize to avoid the input tokens getting overriden in the
+      // - We explicitly synchronize to avoid the input tokens getting overridden in the
       // next runs of BatchDecode.
       // This is because we do not do sample for this round of batch decode.
       DeviceAPI::Get(logits.device())->StreamSync(logits.device(), nullptr);

@@ -366,7 +366,7 @@ RequestStateEntry PreemptLastRunningRequestStateEntry(
       draft_token_workspace_manager.value()->FreeSlots(draft_token_slots);
     }
 
-    // If the commited tokens of the current model lags behind the
+    // If the committed tokens of the current model lags behind the
     // committed tokens of the main model (models[0]), we commit those
     // new tokens to this model.
     for (size_t i = mstate->committed_tokens.size();
