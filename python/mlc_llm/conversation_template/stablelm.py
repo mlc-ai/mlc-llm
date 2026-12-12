@@ -47,10 +47,12 @@ ConvTemplateRegistry.register_conv_template(
 ConvTemplateRegistry.register_conv_template(
     Conversation(
         name="stablelm-2",
-        system_template=f"{MessagePlaceholders.SYSTEM.value}",
+        # Zephyr format: every turn, including the system turn, ends with "<|endoftext|>\n".
+        system_template=f"<|system|>\n{MessagePlaceholders.SYSTEM.value}<|endoftext|>\n",
         system_message="",
+        render_empty_system_message=False,
         roles={"user": "<|user|>", "assistant": "<|assistant|>"},
-        seps=["<|endoftext|>", "<|endoftext|>"],
+        seps=["<|endoftext|>\n"],
         role_content_sep="\n",
         role_empty_sep="\n",
         stop_str=["<|endoftext|>"],
