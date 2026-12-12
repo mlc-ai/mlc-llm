@@ -1,8 +1,9 @@
 """Quantization techniques for FP8"""
 
 import numpy as np
-from tvm import relax, runtime
+from tvm import relax
 from tvm.relax.frontend import nn
+from tvm_tirx import runtime
 
 from mlc_llm.nn import MixtralExperts
 
@@ -103,7 +104,7 @@ class FP8PerTensorQuantizeMixtralExperts(ptq.PerTensorQuantizeMixtralExperts):
                 x_scale * self.q_scale
                 if self.q_scale is not None
                 else nn.wrap_nested(
-                    relax.Constant(runtime.tensor(np.array([1.0]).astype("float32"))),
+                    relax.const(runtime.tensor(np.array([1.0]).astype("float32"))),
                     "scale",
                 )
             )

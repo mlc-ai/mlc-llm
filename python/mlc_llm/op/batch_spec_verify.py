@@ -1,6 +1,7 @@
 """Operators for batch verify in speculative decoding."""
 
-from tvm.script import tirx as T
+from tvm.s_tir import script as Ts
+from tvm_tirx.script import tirx as T
 
 # mypy: disable-error-code="attr-defined,valid-type,name-defined"
 
@@ -52,18 +53,21 @@ def batch_spec_verify(vocab_size):
     TX = 1024
 
     def _var(dtype="int32"):
-        return T.sblock_alloc_buffer((1,), dtype, scope="local")
+        return Ts.sblock_alloc_tensor((1,), dtype, scope="local")
+
+    num_nodes = T.dynamic("num_nodes", "int32")
+    nbatch = T.dynamic("nbatch", "int32")
 
     # fmt: off
-    @T.prim_func(private=True, s_tir=True)
+    @Ts.function(private=True)
     def _func(
-        var_draft_probs: T.handle,
-        var_draft_tokens: T.handle,
-        var_model_probs: T.handle,
-        var_token_tree_first_child: T.handle,
-        var_token_tree_next_sibling: T.handle,
-        var_uniform_samples: T.handle,
-        var_token_tree_parent_ptr: T.handle,
+        draft_probs: T.Tensor((num_nodes, vocab_size), "float32"),
+        draft_tokens: T.Tensor((num_nodes,), "int32"),
+        model_probs: T.Tensor((num_nodes, vocab_size), "float32"),
+        token_tree_first_child: T.Tensor((num_nodes,), "int32"),
+        token_tree_next_sibling: T.Tensor((num_nodes,), "int32"),
+        uniform_samples: T.Tensor((num_nodes,), "float32"),
+        token_tree_parent_ptr: T.Tensor((nbatch,), "int32"),
     ):
         """
         [
@@ -73,18 +77,8 @@ def batch_spec_verify(vocab_size):
         ]
         """
         T.func_attr({"tirx.is_scheduled": 1, "tirx.noalias": True})
-        num_nodes = T.int32()
-        nbatch = T.int32()
 
-        draft_probs = T.match_buffer(var_draft_probs, (num_nodes, vocab_size), "float32")
-        draft_tokens = T.match_buffer(var_draft_tokens, (num_nodes,), "int32")
-        model_probs = T.match_buffer(var_model_probs, (num_nodes, vocab_size), "float32")
-        token_tree_first_child = T.match_buffer(var_token_tree_first_child, (num_nodes,), "int32")
-        token_tree_next_sibling = T.match_buffer(var_token_tree_next_sibling, (num_nodes,), "int32")
-        uniform_samples = T.match_buffer(var_uniform_samples, (num_nodes,), "float32")
-        token_tree_parent_ptr = T.match_buffer(var_token_tree_parent_ptr, (nbatch,), "int32")
-
-        with T.sblock("kernel"):
+        with Ts.sblock("kernel"):
             child_ptr = _var()
             parent_ptr = _var()
             child_token = _var()
@@ -97,25 +91,25 @@ def batch_spec_verify(vocab_size):
             q_child = _var("float32")
             uniform_sample = _var("float32")
 
-            pred_shared = T.sblock_alloc_buffer((1,), "bool", scope="shared")
-            pred_local = T.sblock_alloc_buffer((1,), "bool", scope="local")
+            pred_shared = Ts.sblock_alloc_tensor((1,), "bool", scope="shared")
+            pred_local = Ts.sblock_alloc_tensor((1,), "bool", scope="local")
 
-            for _bx in T.thread_binding(0, nbatch, thread="blockIdx.x"):
-                for _tx in T.thread_binding(0, TX, thread="threadIdx.x"):
-                    with T.sblock("CTA"):
+            for _bx in T.parallel(0, nbatch, annotations={"thread_binding": "blockIdx.x"}):
+                for _tx in T.parallel(0, TX, annotations={"thread_binding": "threadIdx.x"}):
+                    with Ts.sblock("CTA"):
                         # batch size
-                        b = T.axis.S(nbatch, _bx)
-                        tx = T.axis.S(TX, _tx)
+                        b = Ts.axis.S(nbatch, _bx)
+                        tx = Ts.axis.S(TX, _tx)
 
                         parent_ptr[0] = token_tree_parent_ptr[b]
                         child_ptr[0] = token_tree_first_child[parent_ptr[0]]
                         done[0] = False
 
                         while T.Not(done[0]):
-                            T.tvm_storage_sync("shared") # ensure all effects last round are visible
+                            T.gpu_storage_sync("shared") # ensure all effects last round are visible
                             if child_ptr[0] == -1:
                                 done[0] = True
-                                T.tvm_storage_sync("shared") # sync before exit
+                                T.gpu_storage_sync("shared") # sync before exit
                             else:
                                 # decide to validate current ptr
                                 if tx == 0:
@@ -124,7 +118,7 @@ def batch_spec_verify(vocab_size):
                                     q_child[0] = draft_probs[child_ptr[0], child_token[0]]
                                     uniform_sample[0] = uniform_samples[child_ptr[0]]
                                     pred_shared[0] = p_child[0] >= uniform_sample[0] * q_child[0]  # use multiplication to avoid division by zero  # noqa: E501
-                                T.tvm_storage_sync("shared") # make sure all read of model_probs are done  # noqa: E501
+                                T.gpu_storage_sync("shared") # make sure all read of model_probs are done  # noqa: E501
                                 pred_local[0] = pred_shared[0]
 
                                 # accept the proposal, we move to child
@@ -142,15 +136,19 @@ def batch_spec_verify(vocab_size):
                                             model_prob_local[0] = T.max(model_prob_local[0] - draft_prob_local[0], 0.0)  # noqa: E501
                                             psum[0] += model_prob_local[0]
 
-                                    with T.sblock("block_cross_thread"):
-                                        T.reads(psum[0])
-                                        T.writes(t0[0])
-                                        T.attr(
-                                            T.comm_reducer(lambda x0, y0: x0 + y0, [T.float32(0)]),
-                                            "reduce_scope",
-                                            T.int32(0),
+                                    with Ts.sblock("block_cross_thread"):
+                                        Ts.reads(psum[0])
+                                        Ts.writes(t0[0])
+                                        T.gpu_thread_allreduce(
+                                            T.Lambda(
+                                                [T.float32, T.float32], lambda x0, y0: x0 + y0,
+                                            ),
+                                            T.float32(0),
+                                            psum[0],
+                                            True,
+                                            t0[0],
+                                            tx,
                                         )
-                                        T.tvm_thread_allreduce(T.uint32(1), psum[0], True, t0[0], tx, dtype="void")  # noqa: E501
 
                                     if t0[0] < 1e-7:
                                         # accept the proposal, we move to child

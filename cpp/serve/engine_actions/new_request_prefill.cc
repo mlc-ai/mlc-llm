@@ -3,16 +3,13 @@
  * \file serve/engine_actions/new_request_prefill.cc
  */
 
-#include <tvm/support/cuda/nvtx.h>
-
+#include "../../support/nvtx.h"
 #include "../sampler/sampler.h"
 #include "batch_prefill_base.h"
 
 namespace mlc {
 namespace llm {
 namespace serve {
-
-using tvm::support::NVTXScopedRange;
 
 /*!
  * \brief The action that prefills requests in the `waiting_queue` of
@@ -71,6 +68,8 @@ class NewRequestPrefillActionObj : public BatchPrefillBaseActionObj {
       bool single_input =
           num_rsentries == 1 && prefill_inputs[0].rsentry->mstates[model_id]->inputs.size() == 1;
       std::vector<int64_t> cached_token_data;
+      std::vector<int32_t> token_ids;
+      std::vector<int32_t> modality_ids;
       for (int i = 0; i < num_rsentries; ++i) {
         const RequestStateEntry& rsentry = prefill_inputs[i].rsentry;
         RequestModelState mstate = rsentry->mstates[model_id];
@@ -108,6 +107,7 @@ class NewRequestPrefillActionObj : public BatchPrefillBaseActionObj {
           if (!model_id && !prefill_inputs[i].is_decode) {
             mstate->prefilled_inputs.push_back(input_data[j]);
           }
+          AppendTokenAndModalityIds(input_data[j], &token_ids, &modality_ids);
           if (const auto* token_data = input_data[j].as<TokenDataNode>()) {
             cached_token_data.insert(cached_token_data.end(), token_data->token_ids.begin(),
                                      token_data->token_ids.end());
@@ -138,12 +138,12 @@ class NewRequestPrefillActionObj : public BatchPrefillBaseActionObj {
       }
 
       RECORD_EVENT(trace_recorder_, request_ids, "start prefill");
-      Tensor logits =
-          models_[model_id]->BatchPrefill(embeddings, request_internal_ids, prefill_lengths);
+      Tensor logits = models_[model_id]->BatchPrefill(embeddings, request_internal_ids,
+                                                      prefill_lengths, token_ids, modality_ids);
       RECORD_EVENT(trace_recorder_, request_ids, "finish prefill");
-      TVM_FFI_ICHECK_EQ(logits->ndim, 3);
-      TVM_FFI_ICHECK_EQ(logits->shape[0], 1);
-      TVM_FFI_ICHECK_EQ(logits->shape[1], num_rsentries);
+      TVM_FFI_ICHECK_EQ(logits.ndim(), 3);
+      TVM_FFI_ICHECK_EQ(logits.shape()[0], 1);
+      TVM_FFI_ICHECK_EQ(logits.shape()[1], num_rsentries);
 
       if (model_id == 0) {
         // We only need to sample for model 0 in prefill.
@@ -161,8 +161,9 @@ class NewRequestPrefillActionObj : public BatchPrefillBaseActionObj {
       generation_cfg.push_back(prefill_inputs[i].rsentry->request->generation_cfg);
       mstates_for_logitproc.push_back(prefill_inputs[i].rsentry->mstates[0]);
     }
-    logits_for_sample = logits_for_sample.CreateView({num_rsentries, logits_for_sample->shape[2]},
-                                                     logits_for_sample->dtype);
+    logits_for_sample =
+        tvm::runtime::CreateView(logits_for_sample, {num_rsentries, logits_for_sample.shape()[2]},
+                                 logits_for_sample.dtype());
     logit_processor_->InplaceUpdateLogits(logits_for_sample, generation_cfg, mstates_for_logitproc,
                                           request_ids);
 

@@ -10,14 +10,21 @@ from io import StringIO
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple  # noqa: UP035
 
-from tvm import tirx
 from tvm.contrib import tvmjs
-from tvm.runtime import DataType, Device, Tensor
-from tvm.runtime import cpu as cpu_device
-from tvm.target import Target
+from tvm_ffi import dtype as DataType
+from tvm_tirx import tirx
+from tvm_tirx.runtime import Device, Tensor
+from tvm_tirx.runtime import cpu as cpu_device
+from tvm_tirx.target import Target
 
 from mlc_llm.loader import LOADER
 from mlc_llm.model import Model
+from mlc_llm.protocol.artifact_manifest import (
+    MODEL_PACKAGE_MANIFEST_FILENAME,
+    ModelPackageManifest,
+    build_model_package_manifest,
+    dump_model_package_manifest,
+)
 from mlc_llm.quantization import Quantization
 from mlc_llm.support import logging, tqdm
 from mlc_llm.support.auto_weight import detect_weight
@@ -39,6 +46,7 @@ class ConversionArgs:
     source_format: str
     output: Path
     lora_adapter: Optional[Path] = None
+    encode_format: str = "f32-to-bf16"
 
     def display(self) -> None:
         """Display the arguments to stdout."""
@@ -186,14 +194,33 @@ def _convert_args(args: ConversionArgs) -> None:
             "BitsPerParam": total_bytes * 8.0 / total_params,
         }
 
+    # Check an existing manifest before the weights next to it are replaced.
+    expected_manifest = None
+    manifest_path = args.output / MODEL_PACKAGE_MANIFEST_FILENAME
+    if args.model.artifact is not None:
+        expected_manifest = build_model_package_manifest(
+            args.model.artifact.tasks(model_config), _named_params
+        )
+        if manifest_path.exists():
+            actual_manifest = ModelPackageManifest.model_validate_json(
+                manifest_path.read_text(encoding="utf-8")
+            )
+            if actual_manifest != expected_manifest:
+                raise ValueError(
+                    f"Existing {MODEL_PACKAGE_MANIFEST_FILENAME} does not match the weights "
+                    "being converted"
+                )
+
     # dump to output directory
     tvmjs.dump_tensor_cache(
         _param_generator(),
         str(args.output),
         meta_data=_metadata_callback,
-        encode_format="f32-to-bf16",
+        encode_format=args.encode_format,
         show_progress=False,
     )
+    if expected_manifest is not None and not manifest_path.exists():
+        dump_model_package_manifest(expected_manifest, args.output)
     if named_params:
         raise ValueError(f"Parameter not found in source: {', '.join(named_params.keys())}")
     # Log necessary statistics
@@ -220,10 +247,20 @@ def convert_weight(
     source_format: str,
     output: Path,
     lora_adapter: Optional[Path] = None,
+    *,
+    encode_format: str = "f32-to-bf16",
 ):
     """MLC LLM's weight conversation and quantization flow."""
     args = ConversionArgs(
-        config, quantization, model, device, source, source_format, output, lora_adapter
+        config,
+        quantization,
+        model,
+        device,
+        source,
+        source_format,
+        output,
+        lora_adapter,
+        encode_format=encode_format,
     )
 
     allowed_lora_source_formats = {"huggingface-safetensor", "huggingface-torch"}

@@ -10,6 +10,10 @@ from typing import Optional
 
 from mlc_llm.conversation_template import ConvTemplateRegistry
 from mlc_llm.model import Model
+from mlc_llm.protocol.artifact_manifest import (
+    build_model_package_manifest,
+    dump_model_package_manifest,
+)
 from mlc_llm.protocol.mlc_chat_config import MLCChatConfig
 from mlc_llm.quantization import Quantization
 from mlc_llm.support import convert_tiktoken, logging
@@ -290,6 +294,17 @@ def gen_config(
         json.dump(mlc_chat_config.model_dump(by_alias=True), out_file, indent=2)
         logger.info("Dumping configuration file to: %s", bold(out_file.name))
 
+    if model.artifact is not None:
+        quantized_model, _ = model.quantize[quantization.kind](model_config, quantization)
+        _, named_parameters, _ = quantized_model.export_tvm(
+            spec=quantized_model.get_default_spec(), allow_extern=True
+        )
+        manifest = build_model_package_manifest(
+            model.artifact.tasks(model_config), named_parameters
+        )
+        path = dump_model_package_manifest(manifest, output)
+        logger.info("Dumping model package manifest to: %s", bold(path.name))
+
 
 TOKENIZER_FILES = [
     "tokenizer.model",
@@ -338,6 +353,9 @@ CONV_TEMPLATES = {
     "stablelm-2",
     "gemma_instruction",
     "gemma3_instruction",
+    "gemma4_instruction",
+    "gemma4_large",
+    "gemma4_large_thinking",
     "orion",
     "llava",
     "hermes2_pro_llama3",
@@ -356,4 +374,17 @@ CONV_TEMPLATES = {
     "qwen3",
     "qwen3_5",
     "qwen3_5_nothink",
+    "lfm3",
+    "lfm3_nothink",
+    "qwen3_6",
+    "qwen3_6_nothink",
+    "qwen3_8",
+    "qwen3_8_medium",
+    "qwen3_8_low",
+    "qwen3_8_nothink",
+    "minicpm5",
+    "minicpm5_nothink",
+    "smollm3",
+    "smollm3_nothink",
+    "lfm2",
 }

@@ -31,6 +31,7 @@ using tvm::ffi::Object;
 using tvm::ffi::ObjectRef;
 using tvm::ffi::Optional;
 using tvm::ffi::Shape;
+using tvm::ffi::Tensor;
 using tvm::ffi::TypedFunction;
 
 //--------------------------------------------------------
@@ -76,7 +77,7 @@ struct FunctionTable {
 
   bool use_disco = false;
   Device local_gpu_device;
-  Session sess{nullptr};
+  Optional<Session> sess;
   Optional<DRef> disco_mod = std::nullopt;
   Optional<Map<String, ObjectRef>> cached_buffers = std::nullopt;
   Optional<tvm::ffi::Module> local_vm = std::nullopt;
@@ -96,6 +97,11 @@ struct FunctionTable {
   Function decode_func_;
   Function extend_func_;
   Function verify_func_;
+  // Token-aware counterparts of prefill/decode/verify, which take the token ids
+  // next to the embeddings. A model provides either these or the functions above.
+  Function token_prefill_func_;
+  Function token_decode_func_;
+  Function token_verify_func_;
   Function single_batch_prefill_to_last_hidden_func_;
   Function single_batch_decode_to_last_hidden_func_;
   Function prefill_to_last_hidden_func_;

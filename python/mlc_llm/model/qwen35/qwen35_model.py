@@ -10,10 +10,12 @@ from typing import Any, Dict, List, Optional, Tuple  # noqa: UP035
 
 import numpy as np
 from tvm import relax as R
-from tvm import te, tirx
+from tvm import te
 from tvm.relax.frontend import nn
 from tvm.relax.frontend.nn import Tensor, op
-from tvm.script import tirx as T
+from tvm.s_tir import script as Ts
+from tvm_tirx import tirx
+from tvm_tirx.script import tirx as T
 
 from mlc_llm import op as op_ext
 from mlc_llm.nn import PagedKVCache, RopeMode
@@ -40,6 +42,7 @@ class Qwen35Config(ConfigBase):
     head_dim: int = 256
     hidden_act: str = "silu"
     attention_bias: bool = False
+    projection_out_dtype: Optional[str] = None
     tie_word_embeddings: bool = False
     # GatedDeltaNet-specific
     linear_key_head_dim: int = 128
@@ -58,6 +61,8 @@ class Qwen35Config(ConfigBase):
     kwargs: Dict[str, Any] = dataclasses.field(default_factory=dict)  # noqa: UP006
 
     def __post_init__(self):
+        if self.tensor_parallel_shards != 1:
+            raise ValueError("Qwen3.5 declares no sharding strategies, so it runs on one device")
         # Handle VLM wrapper: Qwen3.5 HF config has all text params inside text_config
         if "text_config" in self.kwargs:
             text_config = self.kwargs.pop("text_config")
@@ -84,6 +89,9 @@ class Qwen35Config(ConfigBase):
                     self.rope_theta = rope_params["rope_theta"]
                 if "partial_rotary_factor" in rope_params:
                     self.partial_rotary_factor = rope_params["partial_rotary_factor"]
+
+        if self.projection_out_dtype not in (None, "float32"):
+            raise ValueError("projection_out_dtype must be None or float32")
 
         if self.context_window_size == 0:
             for name in ["max_position_embeddings", "max_sequence_length"]:
@@ -144,14 +152,24 @@ class Qwen35Embedding(nn.Embedding):
 class Qwen35MLP(nn.Module):
     def __init__(self, config: Qwen35Config):
         self.intermediate_size = config.intermediate_size // config.tensor_parallel_shards
-        self.gate_up_proj = nn.Linear(config.hidden_size, 2 * self.intermediate_size, bias=False)
-        self.down_proj = nn.Linear(self.intermediate_size, config.hidden_size, bias=False)
+        self.gate_up_proj = nn.Linear(
+            config.hidden_size,
+            2 * self.intermediate_size,
+            bias=False,
+            out_dtype=config.projection_out_dtype,
+        )
+        self.down_proj = nn.Linear(
+            self.intermediate_size,
+            config.hidden_size,
+            bias=False,
+            out_dtype=config.projection_out_dtype,
+        )
         self.act_fn = ACT2FN[config.hidden_act]
 
     def forward(self, x: Tensor):
-        concat_x1_x2 = self.gate_up_proj(x)
+        concat_x1_x2 = self.gate_up_proj(x).astype(x.dtype)
         x1, x2 = op.split(concat_x1_x2, 2, axis=-1)
-        return self.down_proj(self.act_fn(x1) * x2)
+        return self.down_proj(self.act_fn(x1) * x2).astype(x.dtype)
 
 
 class Qwen35Attention(nn.Module):
@@ -173,11 +191,13 @@ class Qwen35Attention(nn.Module):
             out_features=(2 * self.num_attention_heads + 2 * self.num_key_value_heads)
             * self.head_dim,
             bias=config.attention_bias,
+            out_dtype=config.projection_out_dtype,
         )
         self.o_proj = nn.Linear(
             self.num_attention_heads * self.head_dim,
             config.hidden_size,
             bias=config.attention_bias,
+            out_dtype=config.projection_out_dtype,
         )
         self.q_norm = nn.RMSNorm(config.head_dim, -1, config.rms_norm_eps, bias=False)
         self.k_norm = nn.RMSNorm(config.head_dim, -1, config.rms_norm_eps, bias=False)
@@ -186,7 +206,7 @@ class Qwen35Attention(nn.Module):
         d, h_q, h_kv = self.head_dim, self.num_attention_heads, self.num_key_value_heads
         b, s, _ = hidden_states.shape
         # c_attn outputs flat: [Q_with_gate (h_q * 2 * d), K (h_kv * d), V (h_kv * d)]
-        proj = self.c_attn(hidden_states)
+        proj = self.c_attn(hidden_states).astype(hidden_states.dtype)
         # Reshape to heads: (b, s, 2*h_q + 2*h_kv, d)
         proj = op.reshape(proj, (b, s, 2 * h_q + 2 * h_kv, d))
         # Split: first 2*h_q heads have interleaved [Q, gate] per head, then h_kv K, h_kv V
@@ -208,7 +228,7 @@ class Qwen35Attention(nn.Module):
         )
         # Apply output gate: sigmoid(gate) * attn_output
         output = output * op.sigmoid(gate)
-        return self.o_proj(output)
+        return self.o_proj(output).astype(hidden_states.dtype)
 
 
 # ============================================================================
@@ -239,129 +259,113 @@ def create_gated_delta_net_func(
     K = key_head_dim  # 128
     V = value_head_dim  # 128
 
-    @T.prim_func(s_tir=True)
+    batch_size = T.dynamic("batch_size", "int64")
+    seq_len = T.dynamic("seq_len", "int64")
+
+    @Ts.function
     def gdn_func(
-        q_handle: T.handle,
-        k_handle: T.handle,
-        v_handle: T.handle,
-        gate_handle: T.handle,  # exp(g), already exponentiated
-        beta_handle: T.handle,  # sigmoid(beta_raw)
-        state_in_handle: T.handle,
-        out_handle: T.handle,
-        state_out_handle: T.handle,
+        # q, k: (batch, seq_len, key_heads, K)
+        q_buf: T.Tensor((batch_size, seq_len, num_key_heads, K), dtype),
+        k_buf: T.Tensor((batch_size, seq_len, num_key_heads, K), dtype),
+        # v: (batch, seq_len, value_heads, V)
+        v_buf: T.Tensor((batch_size, seq_len, num_value_heads, V), dtype),
+        # gate and beta: (batch, seq_len, value_heads)
+        # exp(g), already exponentiated
+        gate_buf: T.Tensor((batch_size, seq_len, num_value_heads), "float32"),
+        # sigmoid(beta_raw)
+        beta_buf: T.Tensor((batch_size, seq_len, num_value_heads), "float32"),
+        # State: per value_head, K x V matrix in fp32
+        state_in_buf: T.Tensor((batch_size, num_value_heads, K, V), "float32"),
+        # Outputs: out in fp32 for numerical stability (cast to model dtype by caller)
+        out_buf: T.Tensor((batch_size, seq_len, num_value_heads, V), "float32"),
+        state_out_buf: T.Tensor((batch_size, num_value_heads, K, V), "float32"),
     ):
         T.func_attr({"op_pattern": 8, "tirx.noalias": True, "tirx.is_scheduled": 1})
-        batch_size, seq_len = T.int64(), T.int64()
-        # q, k: (batch, seq_len, key_heads, K)
-        q_buf = T.match_buffer(q_handle, (batch_size, seq_len, num_key_heads, K), dtype=dtype)
-        k_buf = T.match_buffer(k_handle, (batch_size, seq_len, num_key_heads, K), dtype=dtype)
-        # v: (batch, seq_len, value_heads, V)
-        v_buf = T.match_buffer(v_handle, (batch_size, seq_len, num_value_heads, V), dtype=dtype)
-        # gate and beta: (batch, seq_len, value_heads)
-        gate_buf = T.match_buffer(
-            gate_handle, (batch_size, seq_len, num_value_heads), dtype="float32"
-        )
-        beta_buf = T.match_buffer(
-            beta_handle, (batch_size, seq_len, num_value_heads), dtype="float32"
-        )
-        # State: per value_head, K x V matrix in fp32
-        state_in_buf = T.match_buffer(
-            state_in_handle, (batch_size, num_value_heads, K, V), dtype="float32"
-        )
-        # Outputs: out in fp32 for numerical stability (cast to model dtype by caller)
-        out_buf = T.match_buffer(
-            out_handle, (batch_size, seq_len, num_value_heads, V), dtype="float32"
-        )
-        state_out_buf = T.match_buffer(
-            state_out_handle, (batch_size, num_value_heads, K, V), dtype="float32"
-        )
 
-        for b_idx in T.thread_binding(batch_size, thread="blockIdx.y"):
-            for h_idx in T.thread_binding(num_value_heads, thread="blockIdx.x"):
-                for col in T.thread_binding(V, thread="threadIdx.x"):
-                    kh = h_idx // heads_per_group
-
+        for b_idx in T.parallel(batch_size, annotations={"thread_binding": "blockIdx.y"}):
+            for h_idx in T.parallel(num_value_heads, annotations={"thread_binding": "blockIdx.x"}):
+                for col in T.parallel(V, annotations={"thread_binding": "threadIdx.x"}):
                     # Init state from state_in
                     for row in range(K):
-                        with T.sblock("init_state"):
-                            vb, vh, vr, vc = T.axis.remap("SSSS", [b_idx, h_idx, row, col])
+                        with Ts.sblock("init_state"):
+                            vb, vh, vr, vc = Ts.axis.remap("SSSS", [b_idx, h_idx, row, col])
                             state_out_buf[vb, vh, vr, vc] = state_in_buf[vb, vh, vr, vc]
 
                     # Sequential loop over tokens (like RWKV6)
                     for t in range(seq_len):
                         # 1. Decay state: S = gate * S
                         for row in range(K):
-                            with T.sblock("decay"):
-                                vb = T.axis.spatial(batch_size, b_idx)
-                                vt = T.axis.opaque(seq_len, t)
-                                vh = T.axis.spatial(num_value_heads, h_idx)
-                                vr = T.axis.opaque(K, row)
-                                vc = T.axis.spatial(V, col)
+                            with Ts.sblock("decay"):
+                                vb = Ts.axis.spatial(batch_size, b_idx)
+                                vt = Ts.axis.opaque(seq_len, t)
+                                vh = Ts.axis.spatial(num_value_heads, h_idx)
+                                vr = Ts.axis.opaque(K, row)
+                                vc = Ts.axis.spatial(V, col)
                                 state_out_buf[vb, vh, vr, vc] = (
                                     state_out_buf[vb, vh, vr, vc] * gate_buf[vb, vt, vh]
                                 )
 
                         # 2. Compute dot(S[:, col], k[:]) → out_buf (fp32)
-                        with T.sblock("dot_sk_init"):
-                            vb = T.axis.spatial(batch_size, b_idx)
-                            vt = T.axis.opaque(seq_len, t)
-                            vh = T.axis.spatial(num_value_heads, h_idx)
-                            vc = T.axis.spatial(V, col)
+                        with Ts.sblock("dot_sk_init"):
+                            vb = Ts.axis.spatial(batch_size, b_idx)
+                            vt = Ts.axis.opaque(seq_len, t)
+                            vh = Ts.axis.spatial(num_value_heads, h_idx)
+                            vc = Ts.axis.spatial(V, col)
                             out_buf[vb, vt, vh, vc] = T.float32(0)
 
                         for row in range(K):
-                            with T.sblock("dot_sk"):
-                                vb = T.axis.spatial(batch_size, b_idx)
-                                vt = T.axis.opaque(seq_len, t)
-                                vr = T.axis.opaque(K, row)
-                                vh = T.axis.spatial(num_value_heads, h_idx)
-                                vc = T.axis.spatial(V, col)
+                            with Ts.sblock("dot_sk"):
+                                vb = Ts.axis.spatial(batch_size, b_idx)
+                                vt = Ts.axis.opaque(seq_len, t)
+                                vr = Ts.axis.opaque(K, row)
+                                vh = Ts.axis.spatial(num_value_heads, h_idx)
+                                vc = Ts.axis.spatial(V, col)
                                 out_buf[vb, vt, vh, vc] = out_buf[vb, vt, vh, vc] + state_out_buf[
                                     vb, vh, vr, vc
-                                ] * T.cast(k_buf[vb, vt, kh, vr], "float32")
+                                ] * T.cast(k_buf[vb, vt, vh // heads_per_group, vr], "float32")
 
                         # 3. Delta rule: S += k * beta * (v - dot_sk)
                         for row in range(K):
-                            with T.sblock("delta"):
-                                vb = T.axis.spatial(batch_size, b_idx)
-                                vt = T.axis.opaque(seq_len, t)
-                                vr = T.axis.opaque(K, row)
-                                vh = T.axis.spatial(num_value_heads, h_idx)
-                                vc = T.axis.spatial(V, col)
+                            with Ts.sblock("delta"):
+                                vb = Ts.axis.spatial(batch_size, b_idx)
+                                vt = Ts.axis.opaque(seq_len, t)
+                                vr = Ts.axis.opaque(K, row)
+                                vh = Ts.axis.spatial(num_value_heads, h_idx)
+                                vc = Ts.axis.spatial(V, col)
                                 state_out_buf[vb, vh, vr, vc] = state_out_buf[
                                     vb, vh, vr, vc
-                                ] + T.cast(k_buf[vb, vt, kh, vr], "float32") * beta_buf[
-                                    vb, vt, vh
-                                ] * (
+                                ] + T.cast(
+                                    k_buf[vb, vt, vh // heads_per_group, vr], "float32"
+                                ) * beta_buf[vb, vt, vh] * (
                                     T.cast(v_buf[vb, vt, vh, vc], "float32")
                                     - out_buf[vb, vt, vh, vc]
                                 )
 
                         # 4. Output: o[t, col] = dot(S_updated[:, col], q[t, :]) * scale
-                        with T.sblock("out_init"):
-                            vb = T.axis.spatial(batch_size, b_idx)
-                            vt = T.axis.opaque(seq_len, t)
-                            vh = T.axis.spatial(num_value_heads, h_idx)
-                            vc = T.axis.spatial(V, col)
+                        with Ts.sblock("out_init"):
+                            vb = Ts.axis.spatial(batch_size, b_idx)
+                            vt = Ts.axis.opaque(seq_len, t)
+                            vh = Ts.axis.spatial(num_value_heads, h_idx)
+                            vc = Ts.axis.spatial(V, col)
                             out_buf[vb, vt, vh, vc] = T.float32(0)
 
                         for row in range(K):
-                            with T.sblock("dot_sq"):
-                                vb = T.axis.spatial(batch_size, b_idx)
-                                vt = T.axis.opaque(seq_len, t)
-                                vr = T.axis.opaque(K, row)
-                                vh = T.axis.spatial(num_value_heads, h_idx)
-                                vc = T.axis.spatial(V, col)
+                            with Ts.sblock("dot_sq"):
+                                vb = Ts.axis.spatial(batch_size, b_idx)
+                                vt = Ts.axis.opaque(seq_len, t)
+                                vr = Ts.axis.opaque(K, row)
+                                vh = Ts.axis.spatial(num_value_heads, h_idx)
+                                vc = Ts.axis.spatial(V, col)
                                 out_buf[vb, vt, vh, vc] = out_buf[vb, vt, vh, vc] + state_out_buf[
                                     vb, vh, vr, vc
-                                ] * T.cast(q_buf[vb, vt, kh, vr], "float32")
+                                ] * T.cast(q_buf[vb, vt, vh // heads_per_group, vr], "float32")
 
                         # 5. Apply scale
-                        with T.sblock("scale"):
-                            vb = T.axis.spatial(batch_size, b_idx)
-                            vt = T.axis.opaque(seq_len, t)
-                            vh = T.axis.spatial(num_value_heads, h_idx)
-                            vc = T.axis.spatial(V, col)
+                        with Ts.sblock("scale"):
+                            vb = Ts.axis.spatial(batch_size, b_idx)
+                            vt = Ts.axis.opaque(seq_len, t)
+                            vh = Ts.axis.spatial(num_value_heads, h_idx)
+                            vc = Ts.axis.spatial(V, col)
                             out_buf[vb, vt, vh, vc] = out_buf[vb, vt, vh, vc] * T.float32(
                                 1.0 / math.sqrt(K)
                             )
@@ -394,14 +398,32 @@ class Qwen35GatedDeltaNet(nn.Module):
         )
 
         # Projections — matching HF weight names
-        self.in_proj_qkv = nn.Linear(config.hidden_size, qkv_dim, bias=False)
-        self.in_proj_z = nn.Linear(
-            config.hidden_size, self.num_value_heads * self.value_head_dim, bias=False
+        self.in_proj_qkv = nn.Linear(
+            config.hidden_size, qkv_dim, bias=False, out_dtype=config.projection_out_dtype
         )
-        self.in_proj_a = nn.Linear(config.hidden_size, self.num_value_heads, bias=False)
-        self.in_proj_b = nn.Linear(config.hidden_size, self.num_value_heads, bias=False)
+        self.in_proj_z = nn.Linear(
+            config.hidden_size,
+            self.num_value_heads * self.value_head_dim,
+            bias=False,
+            out_dtype=config.projection_out_dtype,
+        )
+        self.in_proj_a = nn.Linear(
+            config.hidden_size,
+            self.num_value_heads,
+            bias=False,
+            out_dtype=config.projection_out_dtype,
+        )
+        self.in_proj_b = nn.Linear(
+            config.hidden_size,
+            self.num_value_heads,
+            bias=False,
+            out_dtype=config.projection_out_dtype,
+        )
         self.out_proj = nn.Linear(
-            self.num_value_heads * self.value_head_dim, config.hidden_size, bias=False
+            self.num_value_heads * self.value_head_dim,
+            config.hidden_size,
+            bias=False,
+            out_dtype=config.projection_out_dtype,
         )
 
         # Causal depthwise Conv1D kernel
@@ -426,10 +448,10 @@ class Qwen35GatedDeltaNet(nn.Module):
         layer_idx = self.linear_layer_idx
 
         # Input projections
-        qkv = self.in_proj_qkv(hidden_states)
-        z = self.in_proj_z(hidden_states)
-        alpha = self.in_proj_a(hidden_states)
-        beta_raw = self.in_proj_b(hidden_states)
+        qkv = self.in_proj_qkv(hidden_states).astype(hidden_states.dtype)
+        z = self.in_proj_z(hidden_states).astype(hidden_states.dtype)
+        alpha = self.in_proj_a(hidden_states).astype(hidden_states.dtype)
+        beta_raw = self.in_proj_b(hidden_states).astype(hidden_states.dtype)
 
         # Get conv state from RNNState (state_id=1)
         qkv_dim = qkv.shape[-1]
@@ -493,7 +515,7 @@ class Qwen35GatedDeltaNet(nn.Module):
         out_normed = self.norm(out_recurrent)
         out_flat = op.reshape(out_normed, (b, s, n_vh * V))
         out_gated = out_flat * op.silu(z)
-        return self.out_proj(out_gated), state
+        return self.out_proj(out_gated).astype(hidden_states.dtype), state
 
     def _causal_conv1d_with_state(self, qkv: Tensor, conv_state: Tensor) -> Tuple[Tensor, Tensor]:  # noqa: UP006
         """Causal Conv1D using a pre-extracted conv_state tensor (for RNNState path)."""
@@ -681,7 +703,12 @@ class Qwen35LMHeadModel(nn.Module):
         self.model = Qwen35Model(config)
         self.tie_word_embeddings = config.tie_word_embeddings
         if not config.tie_word_embeddings:
-            self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias=False)
+            self.lm_head = nn.Linear(
+                config.hidden_size,
+                config.vocab_size,
+                bias=False,
+                out_dtype=config.projection_out_dtype,
+            )
         self.dtype = config.dtype
         self.hidden_size = config.hidden_size
         self.num_hidden_layers = config.num_hidden_layers
@@ -725,7 +752,7 @@ class Qwen35LMHeadModel(nn.Module):
         if self.tie_word_embeddings:
             logits = self.model.embed_tokens.lm_head_forward(hidden_states)
         else:
-            logits = self.lm_head(hidden_states)
+            logits = self.lm_head(hidden_states).astype(hidden_states.dtype)
         if logits.dtype != "float32":
             logits = logits.astype("float32")
         return logits, paged_kv_cache, state

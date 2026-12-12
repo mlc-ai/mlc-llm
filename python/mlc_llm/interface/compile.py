@@ -5,15 +5,17 @@ from io import StringIO
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple  # noqa: UP035
 
-from tvm import IRModule, relax, tirx
-from tvm.ir.transform import Pass, PassContext
+from tvm import relax
 from tvm.relax.frontend import nn
-from tvm.target import Target
+from tvm_tirx import IRModule, tirx
+from tvm_tirx.ir.transform import Pass, PassContext
+from tvm_tirx.target import Target
 
 from mlc_llm import compiler_pass as _  # noqa: F401
 from mlc_llm import op as op_ext
 from mlc_llm.cli.model_metadata import _report_memory_usage
 from mlc_llm.model import Model
+from mlc_llm.protocol.artifact_manifest import build_compiled_program_artifact
 from mlc_llm.quantization import Quantization
 from mlc_llm.support import logging
 from mlc_llm.support.config import ConfigBase
@@ -62,8 +64,8 @@ class CompileArgs:
 def _apply_preproc_to_params_and_check_pipeline(
     named_params: List[Tuple[str, nn.Parameter]],  # noqa: UP006
     model_config,
-) -> Dict[str, tirx.PrimFunc]:  # noqa: UP006
-    extra_tirs: Dict[str, tirx.PrimFunc] = {}  # noqa: UP006
+) -> Dict[str, tirx.Function]:  # noqa: UP006
+    extra_tirs: Dict[str, tirx.Function] = {}  # noqa: UP006
     for name, param in named_params:
         preprocs = param.attrs.get("preprocs", [])
         shard_strategy = param.attrs.get("shard_strategy", None)
@@ -100,17 +102,18 @@ def _infer_kv_state_kind(model_type) -> str:
         return "rnn_state"
     if "medusa" in model_type:
         return "none"
-    if "qwen3_5" in model_type:
+    if "qwen3_5" in model_type or "lfm2" in model_type or model_type == "lfm3":
         return "hybrid"
     return "kv_cache"
 
 
 def _compile(args: CompileArgs, model_config: ConfigBase):
     def _get_variable_bounds(model_config) -> Dict[str, int]:  # noqa: UP006
-        if hasattr(model_config, "sliding_window_size"):
+        sliding_window_size = getattr(model_config, "sliding_window_size", -1)
+        if sliding_window_size > 0:
             return {
-                "rolling_cache_len": model_config.sliding_window_size,
-                "kv_seq_len": model_config.sliding_window_size + model_config.prefill_chunk_size,
+                "rolling_cache_len": sliding_window_size,
+                "kv_seq_len": sliding_window_size + model_config.prefill_chunk_size,
                 "seq_len": model_config.prefill_chunk_size,
                 "batch_size": getattr(model_config, "max_batch_size", 1),
             }
@@ -133,10 +136,15 @@ def _compile(args: CompileArgs, model_config: ConfigBase):
     logger.info("TOP LEVEL MODEL CONFIG BEFORE OVERRIDES: %s", str(model_config))
     _kwargs = getattr(model_config, "kwargs", {})
     model_config = args.overrides.apply(model_config)
+    use_flashinfer = args.opt.flashinfer and args.model.supports_flashinfer
+    if args.opt.flashinfer and not use_flashinfer:
+        logger.info(
+            "Disabling FlashInfer because %s requires the generic KV cache", args.model.name
+        )
     with args.target:
         op_ext.enable(
             target=args.target,
-            flashinfer=args.opt.flashinfer,
+            flashinfer=use_flashinfer,
             faster_transformer=args.opt.faster_transformer,
             cutlass=args.opt.cutlass,
         )
@@ -194,8 +202,27 @@ def _compile(args: CompileArgs, model_config: ConfigBase):
         }
         if args.model.embedding_metadata:
             metadata["embedding_metadata"] = dataclasses.asdict(args.model.embedding_metadata)
-        logger.info("Registering metadata: %s", metadata)
         metadata["params"] = [_get_param_metadata(name, param) for name, param in named_params]
+        if args.model.artifact is not None:
+            required_features = set(args.model.artifact.required_features)
+            if args.target.kind.name == "webgpu":
+                if args.quantization.model_dtype == "float16":
+                    required_features.add("shader-f16")
+                if args.target.attrs.get("supports_subgroups", False):
+                    required_features.add("subgroups")
+            metadata["artifact"] = build_compiled_program_artifact(
+                tasks=args.model.artifact.tasks(model_config),
+                programs=args.model.artifact.programs(model_config),
+                named_parameters=named_params,
+                required_features=required_features,
+                symbolic_sizes={
+                    dim.name: getattr(model_config, dim.name)
+                    for _, param in named_params
+                    for dim in param.shape
+                    if not isinstance(dim, int)
+                },
+            ).model_dump(exclude_none=True, by_alias=True)
+        logger.info("Registering metadata: %s", metadata)
         pass_config = {"relax.backend.use_cuda_graph": args.opt.cudagraph}
         # TODO: Remove this workaround when the TVM CSE regression is fixed.
         # Temporary workaround for TVM CSE regression that can produce
@@ -209,7 +236,7 @@ def _compile(args: CompileArgs, model_config: ConfigBase):
                 pipeline=relax.get_pipeline(
                     "mlc_llm",
                     target=args.target,
-                    flashinfer=args.opt.flashinfer,
+                    flashinfer=use_flashinfer,
                     cublas_gemm=args.opt.cublas_gemm,
                     faster_transformer=args.opt.faster_transformer,
                     allreduce_strategy=args.opt.ipc_allreduce_strategy,

@@ -1,7 +1,7 @@
 """The standard conversation protocol in MLC LLM"""
 
 from enum import Enum
-from typing import Any, Dict, List, Optional, Tuple, Type, TypeVar, Union  # noqa: UP035
+from typing import Any, Dict, List, Literal, Optional, Tuple, Type, TypeVar, Union  # noqa: UP035
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -42,6 +42,8 @@ class Conversation(BaseModel):
     system_template: str = MessagePlaceholders.SYSTEM.value
     # The content of the system prompt (without the template format).
     system_message: str = ""
+    # Whether the system template is rendered when the system message is empty.
+    render_empty_system_message: bool = True
     # The system token ids to be prepended at the beginning of tokenized
     # generated prompt.
     system_prefix_token_ids: Optional[List[int]] = None  # noqa: UP006
@@ -83,6 +85,14 @@ class Conversation(BaseModel):
     # user message are affected; reasoning on the most recent assistant turn is
     # preserved for tool-call prefill scenarios.
     strip_reasoning_in_history: bool = False
+
+    # Select model-specific history normalization.
+    reasoning_history_style: Literal["default", "lfm3", "qwen3_6", "qwen3_8", "gemma4"] = "default"
+
+    # Static Qwen3.8 templates select effort; request-time overrides are unsupported.
+    qwen3_8_reasoning_effort: Optional[Literal["xhigh", "medium", "low", "none"]] = None
+    # Request-only structured reasoning, indexed alongside messages; not package metadata.
+    reasoning_contents: Dict[int, str] = Field(default_factory=dict, exclude=True)  # noqa: UP006
 
     # Function call fields
     function_string: str = ""
@@ -130,8 +140,17 @@ class Conversation(BaseModel):
         from ..serve import data
 
         # - Get the system message.
-        system_msg = self.system_template.replace(
-            MessagePlaceholders.SYSTEM.value, self.system_message
+        system_content = self.system_message
+        if self.reasoning_history_style == "qwen3_8":
+            system_content = qwen3_8_system_message(
+                system_content, self.qwen3_8_reasoning_effort or "xhigh"
+            )
+        if self.reasoning_history_style in ("qwen3_6", "gemma4"):
+            system_content = system_content.strip()
+        system_msg = (
+            self.system_template.replace(MessagePlaceholders.SYSTEM.value, system_content)
+            if system_content or self.render_empty_system_message
+            else ""
         )
 
         # - Get the message strings.
@@ -148,6 +167,25 @@ class Conversation(BaseModel):
             if self.strip_reasoning_in_history
             else self.messages
         )
+
+        if self.reasoning_history_style == "lfm3":
+            if self.use_function_calling:
+                raise ValueError("LFM3 templates support plain text chat only")
+            messages = _normalize_lfm3_history(self.messages)
+        elif self.reasoning_history_style == "gemma4":
+            if self.use_function_calling:
+                raise ValueError("Gemma 4 large templates support plain text chat only")
+            messages = _normalize_gemma4_history(messages)
+
+        if self.reasoning_history_style == "qwen3_8":
+            if self.use_function_calling:
+                raise ValueError("Qwen3.8 templates support plain text chat only")
+            messages = _normalize_qwen3_8_history(self.messages, self.reasoning_contents)
+
+        if self.reasoning_history_style == "qwen3_6":
+            if self.use_function_calling:
+                raise ValueError("Qwen3.6 templates support plain text chat only")
+            messages = _normalize_qwen3_6_history(self.messages, self.reasoning_contents)
 
         for i, (role, content) in enumerate(messages):
             if role not in self.roles.keys():
@@ -188,8 +226,22 @@ class Conversation(BaseModel):
                 elif item["type"] == "image_url":
                     assert config is not None, "Model config is required"
                     image_url = _get_url_from_item(item)
-                    message_list.append(data.ImageData.from_url(image_url, config))
-                    message_list.append("\n")
+                    model_type = config.get("model_type", "") if config else ""
+                    if model_type == "gemma3_v":
+                        # Wrap with \n BOI [img embeds] EOI for Gemma 3 Vision
+                        model_cfg = config["model_config"]
+                        message_list.append("\n")
+                        message_list.append(data.TokenData([model_cfg["boi_token_index"]]))
+                        message_list.append(data.ImageData.from_url(image_url, config))
+                        message_list.append(data.TokenData([model_cfg["eoi_token_index"]]))
+                    elif model_type == "qwen3_5_vision":
+                        model_cfg = config["model_config"]
+                        message_list.append(data.TokenData([model_cfg["vision_start_token_id"]]))
+                        message_list.append(data.ImageData.from_url(image_url, config))
+                        message_list.append(data.TokenData([model_cfg["vision_end_token_id"]]))
+                    else:
+                        message_list.append(data.ImageData.from_url(image_url, config))
+                        message_list.append("\n")
                 else:
                     raise ValueError(f"Unsupported content type: {item['type']}")
 
@@ -197,7 +249,9 @@ class Conversation(BaseModel):
 
         prompt = _combine_consecutive_messages(message_list)
 
-        if not any(isinstance(item, data.ImageData) for item in message_list):
+        if self.reasoning_history_style not in ("lfm3", "qwen3_6", "qwen3_8", "gemma4") and not any(
+            isinstance(item, data.ImageData) for item in message_list
+        ):
             # Replace the last function string placeholder with actual function string
             prompt[0] = self.function_string.join(
                 prompt[0].rsplit(MessagePlaceholders.FUNCTION.value, 1)
@@ -224,6 +278,23 @@ def _get_url_from_item(item: Dict) -> str:  # noqa: UP006
             "Should be a string or a dict with a url field."
         )
     return image_url
+
+
+def _normalize_lfm3_history(messages):
+    """Render LFM3's default plain-text history; assistant continuations are unsupported."""
+    history = messages[:-1] if messages and messages[-1] == ("assistant", None) else messages
+    if not history or history[-1][0] != "user":
+        raise ValueError("LFM3 templates require a final user message")
+    result = []
+    for role, content in history:
+        if role not in ("user", "assistant") or not isinstance(content, str):
+            raise ValueError("LFM3 templates support plain text user/assistant messages only")
+        if role == "assistant":
+            if "</think>" in content:
+                content = content.rsplit("</think>", 1)[-1].strip()
+            content = "<think></think>" + content
+        result.append((role, content))
+    return result + list(messages[len(history) :])
 
 
 def _strip_reasoning_in_history(
@@ -276,3 +347,84 @@ def _combine_consecutive_messages(messages: List[Any]) -> List[Any]:  # noqa: UP
         else:
             combined_messages.append(message)
     return combined_messages
+
+
+QWEN3_8_REASONING_INSTRUCTIONS = {
+    "xhigh": "Reasoning effort is set to xhigh. Please think carefully through the task, "
+    "validate key assumptions, consider plausible alternatives, and prioritize correctness, "
+    "consistency, and clarity in the final answer.",
+    "low": "Reasoning effort is set to low. Keep your thinking brief and focused, moving "
+    "directly to the conclusion without unnecessary elaboration.",
+    "medium": "",
+    "none": "",
+}
+
+
+def qwen3_8_system_message(message: str, effort: str) -> str:
+    """Combine the pinned effort instruction with Unicode-trimmed custom system text."""
+    return "\n\n".join(
+        part for part in (QWEN3_8_REASONING_INSTRUCTIONS[effort], message.strip()) if part
+    )
+
+
+def _normalize_qwen3_8_history(messages, reasoning_contents):
+    history = messages[:-1] if messages and messages[-1] == ("assistant", None) else messages
+    if not history or history[-1][0] != "user":
+        raise ValueError("Qwen3.8 templates require a final user message")
+    result = []
+    for index, (role, content) in enumerate(history):
+        if role not in ("user", "assistant") or not isinstance(content, str):
+            raise ValueError("Qwen3.8 templates support plain text user/assistant messages only")
+        content = content.strip()
+        if (
+            role == "user"
+            and content.startswith("<tool_response>")
+            and content.endswith("</tool_response>")
+        ):
+            raise ValueError("Qwen3.8 tool responses are unsupported")
+        if role == "assistant":
+            reasoning = reasoning_contents.get(index, "").strip()
+            content = "<think>\n" + reasoning + "\n</think>\n\n" + content
+        result.append((role, content))
+    return result + list(messages[len(history) :])
+
+
+def _normalize_qwen3_6_history(messages, reasoning_contents):
+    """Match the pinned Qwen3.6 default: omit reasoning before the final user turn."""
+    history = messages[:-1] if messages and messages[-1] == ("assistant", None) else messages
+    if not history or history[-1][0] != "user":
+        raise ValueError("Qwen3.6 templates require a final user message")
+    result = []
+    for index, (role, content) in enumerate(history):
+        if role not in ("user", "assistant") or not isinstance(content, str):
+            raise ValueError("Qwen3.6 templates support plain text user/assistant messages only")
+        content = content.strip()
+        if (
+            role == "user"
+            and content.startswith("<tool_response>")
+            and content.endswith("</tool_response>")
+        ):
+            raise ValueError("Qwen3.6 tool responses are unsupported")
+        # Structured reasoning takes precedence: inline tags then remain literal content.
+        if role == "assistant" and index not in reasoning_contents and "</think>" in content:
+            content = content.rsplit("</think>", 1)[1].lstrip("\n")
+        result.append((role, content))
+    return result + list(messages[len(history) :])
+
+
+def _normalize_gemma4_history(messages):
+    """Match the pinned template's trim and channel stripping for plain text."""
+    if len(messages) < 2 or messages[-1] != ("assistant", None) or messages[-2][0] != "user":
+        raise ValueError("Gemma 4 text chat requires a final user turn and generation header")
+    result = []
+    for role, content in messages[:-1]:
+        if role not in ("user", "assistant") or not isinstance(content, str):
+            raise ValueError("Gemma 4 large templates support plain text user/assistant messages")
+        if role == "assistant":
+            content = "".join(part.split("<|channel>")[0] for part in content.split("<channel|>"))
+        content = content.strip()
+        if role == "assistant" and result and result[-1][0] == "assistant":
+            result[-1] = (role, result[-1][1] + content)
+        else:
+            result.append((role, content))
+    return [*result, messages[-1]]

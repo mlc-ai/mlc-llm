@@ -26,8 +26,7 @@ TVM_FFI_STATIC_INIT_BLOCK() {
 
 uint64_t TotalDetectGlobalMemory(DLDevice device) {
   // Get single-card GPU size.
-  tvm::ffi::Any rv;
-  DeviceAPI::Get(device)->GetAttr(device, DeviceAttrKind::kTotalGlobalMemory, &rv);
+  tvm::ffi::Any rv = DeviceAPI::Get(device)->GetAttr(device, "total_global_memory");
   int64_t gpu_size_bytes = rv.cast<int64_t>();
   // Since the memory size returned by the OpenCL runtime is smaller than the actual available
   // memory space, we set a best available space so that MLC LLM can run 7B or 8B models on Android
@@ -695,7 +694,7 @@ Result<MemUsageEstimationResult> EstimateMemoryUsageOnMode(
     // - Read the vocab size and compile-time prefill chunk size (which affects memory allocation).
     tvm::ffi::json::Object compile_time_model_config =
         json::Lookup<tvm::ffi::json::Object>(model_configs[i], "model_config");
-    int64_t vocab_size = json::Lookup<int64_t>(compile_time_model_config, "vocab_size");
+    int64_t vocab_size = json::Lookup<int64_t>(model_configs[i], "vocab_size");
     int64_t prefill_chunk_size =
         json::Lookup<int64_t>(compile_time_model_config, "prefill_chunk_size");
     // - Calculate KV cache memory usage.
@@ -994,7 +993,7 @@ Result<InferrableEngineConfig> InferrableEngineConfig::InferForRNNState(
     // - Read the vocab size and compile-time prefill chunk size (which affects memory allocation).
     tvm::ffi::json::Object compile_time_model_config =
         json::Lookup<tvm::ffi::json::Object>(model_configs[i], "model_config");
-    int64_t vocab_size = json::Lookup<int64_t>(compile_time_model_config, "vocab_size");
+    int64_t vocab_size = json::Lookup<int64_t>(model_configs[i], "vocab_size");
     int64_t prefill_chunk_size =
         json::Lookup<int64_t>(compile_time_model_config, "prefill_chunk_size");
     int64_t head_size = json::Lookup<int64_t>(compile_time_model_config, "head_size");

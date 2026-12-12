@@ -3,27 +3,30 @@
 from typing import Any, Dict, Optional  # noqa: UP035
 
 import tvm
-from tvm import relax, tirx
-from tvm.ir.module import IRModule
+import tvm_tirx
+from tvm import relax
 from tvm.relax.expr_functor import PyExprMutator, mutator
-from tvm.script import tirx as T
+from tvm.s_tir import script as Ts
+from tvm_tirx import tirx
+from tvm_tirx.ir.module import IRModule
+from tvm_tirx.script import tirx as T
 
 from ..support.max_thread_check import get_max_num_threads_per_block
 
 
-@tvm.transform.module_pass(opt_level=0, name="AttachSoftmaxWithTemperature")
+@tvm_tirx.transform.module_pass(opt_level=0, name="AttachSoftmaxWithTemperature")
 class AttachSoftmaxWithTemperature:
     """Rewrites one-shot softmax into two-stage softmax."""
 
     def __init__(
         self,
-        target: tvm.target.Target,
+        target: tvm_tirx.target.Target,
         metadata: Optional[Dict[str, Any]] = None,  # noqa: UP006
     ) -> None:
         self.target = target
         self.metadata = metadata
 
-    def transform_module(self, mod: IRModule, _ctx: tvm.transform.PassContext) -> IRModule:
+    def transform_module(self, mod: IRModule, _ctx: tvm_tirx.transform.PassContext) -> IRModule:
         """IRModule-level transformation"""
         return _Rewriter(mod, self.target, self.metadata).transform()
 
@@ -33,7 +36,7 @@ class _Rewriter(PyExprMutator):
     def __init__(
         self,
         mod: IRModule,
-        target: tvm.target.Target,
+        target: tvm_tirx.target.Target,
         metadata: Optional[Dict[str, Any]] = None,  # noqa: UP006
     ) -> None:
         super().__init__(mod)
@@ -71,9 +74,13 @@ class _Rewriter(PyExprMutator):
                     relax.call_tir(
                         self.builder_.add_func(f_chunk_lse, "chunk_lse"),
                         args=[logits, temperature],
-                        out_ty=[
-                            chunked_result_struct_info,
-                            chunked_result_struct_info,
+                        ty_args=[
+                            relax.TupleType(
+                                [
+                                    chunked_result_struct_info,
+                                    chunked_result_struct_info,
+                                ]
+                            )
                         ],
                     )
                 )
@@ -83,7 +90,7 @@ class _Rewriter(PyExprMutator):
                     relax.call_tir(
                         self.builder_.add_func(f_softmax_with_lse, "softmax_with_chunked_sum"),
                         args=[logits, temperature, chunked_sum, chunked_max],
-                        out_ty=logits.ty,
+                        ty_args=[logits.ty],
                     )
                 )
                 softmax = self.builder_.emit_output(
@@ -98,7 +105,9 @@ class _Rewriter(PyExprMutator):
         return self.builder_.get()
 
 
-def _get_lse_and_softmax_func(target: tvm.target.Target, chunk_size: int, active_vocab_size: int):
+def _get_lse_and_softmax_func(
+    target: tvm_tirx.target.Target, chunk_size: int, active_vocab_size: int
+):
     # NOTE: A quick note on the softmax implementation.
     # We once tried to multiply every element by log2e which can be computed
     # potentially more efficiently on hardware.
@@ -116,30 +125,27 @@ def _get_lse_and_softmax_func(target: tvm.target.Target, chunk_size: int, active
     # of the max value. The second kernel merges the max and counts, and set the
     # softmax of the maximum values to "max_value / max_count".
 
-    @T.prim_func(s_tir=True)
+    batch_size = T.dynamic("batch_size", "int64")
+    vocab_size = T.dynamic("vocab_size", "int64")
+    num_chunks = T.dynamic("num_chunks", "int64")
+
+    @Ts.function
     def chunk_lse(
-        var_A: T.handle,
-        var_temperature: T.handle,
-        var_chunked_sum: T.handle,
-        var_chunked_max: T.handle,
+        A: T.Tensor((batch_size, vocab_size), "float32"),
+        temperature: T.Tensor((batch_size,), "float32"),
+        chunked_sum: T.Tensor((batch_size, num_chunks), "float32"),
+        chunked_max: T.Tensor((batch_size, num_chunks), "float32"),
     ):
         T.func_attr({"tirx.noalias": True})
-        batch_size = T.int64()
-        vocab_size = T.int64()
-        num_chunks = T.int64()
-        A = T.match_buffer(var_A, (batch_size, vocab_size), dtype="float32")
-        temperature = T.match_buffer(var_temperature, (batch_size,), dtype="float32")
-        chunked_sum = T.match_buffer(var_chunked_sum, (batch_size, num_chunks), dtype="float32")
-        chunked_max = T.match_buffer(var_chunked_max, (batch_size, num_chunks), dtype="float32")
-        A_pad = T.sblock_alloc_buffer(
+        A_pad = Ts.sblock_alloc_tensor(
             (batch_size, num_chunks, T.int64(chunk_size)), dtype="float32"
         )
-        temp_max = T.sblock_alloc_buffer((batch_size, num_chunks), dtype="float32")
-        temp_sum = T.sblock_alloc_buffer((batch_size, num_chunks), dtype="float32")
+        temp_max = Ts.sblock_alloc_tensor((batch_size, num_chunks), dtype="float32")
+        temp_sum = Ts.sblock_alloc_tensor((batch_size, num_chunks), dtype="float32")
 
         for l0, l1, l2 in T.grid(batch_size, num_chunks, T.int64(chunk_size)):
-            with T.sblock("pad"):
-                v0, v1, v2 = T.axis.remap("SSS", [l0, l1, l2])
+            with Ts.sblock("pad"):
+                v0, v1, v2 = Ts.axis.remap("SSS", [l0, l1, l2])
                 A_pad[v0, v1, v2] = T.Select(
                     v1 * T.int64(chunk_size) + v2
                     < (active_vocab_size if active_vocab_size is not None else vocab_size),
@@ -148,18 +154,18 @@ def _get_lse_and_softmax_func(target: tvm.target.Target, chunk_size: int, active
                         A[v0, v1 * T.int64(chunk_size) + v2] / temperature[v0],
                         A[v0, v1 * T.int64(chunk_size) + v2],
                     ),
-                    T.min_value("float32"),
+                    T.min_value(ty="float32"),
                 )
         for l0, l1, l2 in T.grid(batch_size, num_chunks, T.int64(chunk_size)):
-            with T.sblock("max"):
-                v0, v1, v2 = T.axis.remap("SSR", [l0, l1, l2])
-                with T.init():
-                    temp_max[v0, v1] = T.min_value("float32")
+            with Ts.sblock("max"):
+                v0, v1, v2 = Ts.axis.remap("SSR", [l0, l1, l2])
+                with Ts.init():
+                    temp_max[v0, v1] = T.min_value(ty="float32")
                 temp_max[v0, v1] = T.max(temp_max[v0, v1], A_pad[v0, v1, v2])
         for l0, l1, l2 in T.grid(batch_size, num_chunks, T.int64(chunk_size)):
-            with T.sblock("sum_exp"):
-                v0, v1, v2 = T.axis.remap("SSR", [l0, l1, l2])
-                with T.init():
+            with Ts.sblock("sum_exp"):
+                v0, v1, v2 = Ts.axis.remap("SSR", [l0, l1, l2])
+                with Ts.init():
                     temp_sum[v0, v1] = T.float32(0)
                 temp_sum[v0, v1] += T.if_then_else(
                     v1 * T.int64(chunk_size) + v2
@@ -172,8 +178,8 @@ def _get_lse_and_softmax_func(target: tvm.target.Target, chunk_size: int, active
                     T.float32(0),
                 )
         for l0, l1, l2 in T.grid(batch_size, num_chunks, T.int64(1)):
-            with T.sblock("log"):
-                v0, v1, v2 = T.axis.remap("SSS", [l0, l1, l2])
+            with Ts.sblock("log"):
+                v0, v1, v2 = Ts.axis.remap("SSS", [l0, l1, l2])
                 chunked_sum[v0, v1] = T.Select(
                     temperature[v0] > T.float32(1e-5),
                     T.log(temp_sum[v0, v1]),
@@ -181,35 +187,27 @@ def _get_lse_and_softmax_func(target: tvm.target.Target, chunk_size: int, active
                 )
                 chunked_max[v0, v1] = temp_max[v0, v1]
 
-    @T.prim_func(s_tir=True)
+    @Ts.function
     def softmax_with_chunked_sum(
-        var_A: T.handle,
-        var_temperature: T.handle,
-        var_chunked_sum: T.handle,
-        var_chunked_max: T.handle,
-        var_softmax: T.handle,
+        A: T.Tensor((batch_size, vocab_size), "float32"),
+        temperature: T.Tensor((batch_size,), "float32"),
+        chunked_sum: T.Tensor((batch_size, num_chunks), "float32"),
+        chunked_max: T.Tensor((batch_size, num_chunks), "float32"),
+        softmax: T.Tensor((batch_size, vocab_size), "float32"),
     ):
         T.func_attr({"tirx.noalias": True, "tirx.is_scheduled": 1})
-        batch_size = T.int64()
-        vocab_size = T.int64()
-        num_chunks = T.int64()
-        A = T.match_buffer(var_A, (batch_size, vocab_size), dtype="float32")
-        temperature = T.match_buffer(var_temperature, (batch_size,), dtype="float32")
-        chunked_sum = T.match_buffer(var_chunked_sum, (batch_size, num_chunks), dtype="float32")
-        chunked_max = T.match_buffer(var_chunked_max, (batch_size, num_chunks), dtype="float32")
-        softmax = T.match_buffer(var_softmax, (batch_size, vocab_size), dtype="float32")
-        temp_max = T.sblock_alloc_buffer((batch_size,), dtype="float32")
-        temp_sum = T.sblock_alloc_buffer((batch_size,), dtype="float32")
+        temp_max = Ts.sblock_alloc_tensor((batch_size,), dtype="float32")
+        temp_sum = Ts.sblock_alloc_tensor((batch_size,), dtype="float32")
         for l0, l1 in T.grid(batch_size, num_chunks):
-            with T.sblock("max"):
-                v0, v1 = T.axis.remap("SR", [l0, l1])
-                with T.init():
-                    temp_max[v0] = T.min_value("float32")
+            with Ts.sblock("max"):
+                v0, v1 = Ts.axis.remap("SR", [l0, l1])
+                with Ts.init():
+                    temp_max[v0] = T.min_value(ty="float32")
                 temp_max[v0] = T.max(temp_max[v0], chunked_max[v0, v1])
         for l0, l1 in T.grid(batch_size, num_chunks):
-            with T.sblock("sum_exp"):
-                v0, v1 = T.axis.remap("SR", [l0, l1])
-                with T.init():
+            with Ts.sblock("sum_exp"):
+                v0, v1 = Ts.axis.remap("SR", [l0, l1])
+                with Ts.init():
                     temp_sum[v0] = T.float32(0)
                 temp_sum[v0] += T.Select(
                     temperature[v0] > T.float32(1e-5),
@@ -217,8 +215,8 @@ def _get_lse_and_softmax_func(target: tvm.target.Target, chunk_size: int, active
                     T.cast(chunked_max[v0, v1] == temp_max[v0], "float32") * chunked_sum[v0, v1],
                 )
         for l0, l1, l2 in T.grid(batch_size, num_chunks, T.int64(chunk_size)):
-            with T.sblock("log_pad"):
-                v0, v1, v2 = T.axis.remap("SSS", [l0, l1, l2])
+            with Ts.sblock("log_pad"):
+                v0, v1, v2 = Ts.axis.remap("SSS", [l0, l1, l2])
                 if v1 * T.int64(chunk_size) + v2 < vocab_size:
                     softmax[v0, v1 * T.int64(chunk_size) + v2] = T.Select(
                         v1 * T.int64(chunk_size) + v2
@@ -258,11 +256,14 @@ def _get_lse_and_softmax_func(target: tvm.target.Target, chunk_size: int, active
 
         for block_name in ["sum_exp", "max"]:
             block = sch.get_sblock(block_name)
-            sch.set_scope(block, buffer_index=0, storage_scope="shared")
+            sch.set_scope(block, tensor_index=0, storage_scope="shared")
             sch.compute_at(block, bx)
             r_loop = sch.get_loops(block)[-1]
-            r_loop, tx = sch.split(r_loop, [None, TX])
-            sch.reorder(tx, r_loop)
+            # Reduce over all TY x TX threads: binding threadIdx.x alone leaves the TY rows
+            # running the same reduction on one shared buffer, a data race without subgroups.
+            r_loop, ty, tx = sch.split(r_loop, [None, TY, TX])
+            sch.reorder(ty, tx, r_loop)
+            sch.bind(ty, "threadIdx.y")
             sch.bind(tx, "threadIdx.x")
             sch.annotate(r_loop, ann_key="pragma_auto_unroll_max_step", ann_val=unroll_depth)
             sch.annotate(r_loop, ann_key="pragma_unroll_explicit", ann_val=1)
