@@ -58,6 +58,7 @@ class GPUSampler : public SamplerObj {
         gpu_argsort_probs_func_(ft->gpu_argsort_probs_func_),
         gpu_sample_with_top_p_func_(ft->gpu_sample_with_top_p_func_),
         gpu_sampler_take_probs_func_(ft->gpu_sampler_take_probs_func_),
+        gpu_sampler_take_sampled_probs_func_(ft->gpu_sampler_take_sampled_probs_func_),
         gpu_verify_draft_tokens_func_(ft->gpu_verify_draft_tokens_func_),
         gpu_renormalize_by_top_p_func_(ft->gpu_renormalize_by_top_p_func_),
         trace_recorder_(std::move(trace_recorder)) {
@@ -460,8 +461,7 @@ class GPUSampler : public SamplerObj {
     auto uniform_samples_device = GenerateUniformSamples(rngs, num_samples);
     auto sample_indices_device = CopySampleIndicesToGPU(sample_indices);
 
-    // - Check if there is need for applying top p or prob values,
-    //   so that argsort is needed.
+    // - Check whether sampling needs top-p filtering or probability values.
     bool need_top_p = false;
     if (!top_p_applied) {
       need_top_p = CheckTopP(generation_cfg, sample_indices, num_probs, num_samples, vocab_size);
@@ -587,8 +587,11 @@ class GPUSampler : public SamplerObj {
     Tensor top_prob_probs_device{nullptr};
     Tensor top_prob_indices_device{nullptr};
 
-    if (!need_top_p && !need_prob_values) {
-      // - Short path: If top_p and prob values are not needed, we directly sample from multinomial.
+    // Older model libraries expose only the sampler that also gathers top alternatives.
+    bool sampled_probs_only = need_prob_values && top_prob_offset_indptr.back() == 0 &&
+                              gpu_sampler_take_sampled_probs_func_.defined();
+    if (!need_top_p && (!need_prob_values || sampled_probs_only)) {
+      // Sampling and gathering the selected tokens' probabilities both use the unsorted rows.
       SyncCopyStream(device_, compute_stream_, copy_stream_);
       if (flashinfer_sampling_available_) {
         sampled_token_ids_device = tvm::runtime::CreateView(
@@ -601,6 +604,11 @@ class GPUSampler : public SamplerObj {
             gpu_multinomial_from_uniform_func_(probs_on_device, uniform_samples_device,
                                                sample_indices_device)
                 .cast<Tensor>();
+      }
+      if (sampled_probs_only) {
+        sampled_probs_device = gpu_sampler_take_sampled_probs_func_(
+                                   probs_on_device, sample_indices_device, sampled_token_ids_device)
+                                   .cast<Tensor>();
       }
       return {sampled_token_ids_device, sampled_probs_device, top_prob_probs_device,
               top_prob_indices_device};
@@ -688,14 +696,8 @@ class GPUSampler : public SamplerObj {
     Tensor top_prob_indices_host{nullptr};
     if (need_prob_values) {
       TVM_FFI_ICHECK(sampled_probs_device.defined());
-      TVM_FFI_ICHECK(top_prob_probs_device.defined());
-      TVM_FFI_ICHECK(top_prob_indices_device.defined());
       TVM_FFI_ICHECK_EQ(sampled_probs_device.ndim(), 1);
-      TVM_FFI_ICHECK_EQ(top_prob_probs_device.ndim(), 1);
-      TVM_FFI_ICHECK_EQ(top_prob_indices_device.ndim(), 1);
       TVM_FFI_ICHECK_EQ(sampled_probs_device.shape()[0], num_samples);
-      TVM_FFI_ICHECK_EQ(top_prob_probs_device.shape()[0], num_top_probs);
-      TVM_FFI_ICHECK_EQ(top_prob_indices_device.shape()[0], num_top_probs);
       sampled_probs_host = tvm::runtime::CreateView(sampled_probs_host_, {num_samples}, dtype_i32_);
       top_prob_probs_host =
           tvm::runtime::CreateView(top_prob_probs_host_, {num_top_probs}, dtype_f32_);
@@ -703,6 +705,12 @@ class GPUSampler : public SamplerObj {
           tvm::runtime::CreateView(top_prob_indices_host_, {num_top_probs}, dtype_i32_);
       CopyArray(/*src=*/sampled_probs_device, /*dst=*/sampled_probs_host, compute_stream_);
       if (num_top_probs > 0) {
+        TVM_FFI_ICHECK(top_prob_probs_device.defined());
+        TVM_FFI_ICHECK(top_prob_indices_device.defined());
+        TVM_FFI_ICHECK_EQ(top_prob_probs_device.ndim(), 1);
+        TVM_FFI_ICHECK_EQ(top_prob_indices_device.ndim(), 1);
+        TVM_FFI_ICHECK_EQ(top_prob_probs_device.shape()[0], num_top_probs);
+        TVM_FFI_ICHECK_EQ(top_prob_indices_device.shape()[0], num_top_probs);
         CopyArray(/*src=*/top_prob_probs_device, /*dst=*/top_prob_probs_host, compute_stream_);
         CopyArray(/*src=*/top_prob_indices_device, /*dst=*/top_prob_indices_host, compute_stream_);
       }
@@ -726,6 +734,7 @@ class GPUSampler : public SamplerObj {
   Function gpu_argsort_probs_func_;
   Function gpu_sample_with_top_p_func_;
   Function gpu_sampler_take_probs_func_;
+  Function gpu_sampler_take_sampled_probs_func_;
   Function gpu_verify_draft_tokens_func_;
   Function gpu_renormalize_by_top_p_func_;
   Optional<Function> flashinfer_multinomial_sample_func_;
