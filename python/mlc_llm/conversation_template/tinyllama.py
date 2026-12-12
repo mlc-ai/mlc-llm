@@ -8,10 +8,11 @@ from .registry import ConvTemplateRegistry
 ConvTemplateRegistry.register_conv_template(
     Conversation(
         name="tinyllama_v1_0",
-        system_template=f"<|system|>\n{MessagePlaceholders.SYSTEM.value}</s>",
+        # Zephyr format: every turn, including the system turn, ends with "</s>\n".
+        system_template=f"<|system|>\n{MessagePlaceholders.SYSTEM.value}</s>\n",
         system_message="You are a helpful chatbot.",
         roles={"user": "<|user|>", "assistant": "<|assistant|>"},
-        seps=["</s>"],
+        seps=["</s>\n"],
         role_content_sep="\n",
         role_empty_sep="\n",
         stop_str=["</s>"],
