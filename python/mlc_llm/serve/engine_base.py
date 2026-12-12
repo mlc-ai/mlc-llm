@@ -744,6 +744,12 @@ def process_chat_completion_request(
     #  ii. Add the input messages to the conversation template.
     # iii. Add the additional message for the assistant.
     request.check_message_validity()
+    if conv_template.reasoning_history_style in ("lfm3", "qwen3_6", "qwen3_8"):
+        for index, message in enumerate(request.messages[1:], start=1):
+            if message.role == "system":
+                raise error_protocol.BadRequestError(
+                    f"System prompt at position {index} in the message list is invalid."
+                )
     # - Check for function calling usage and update the conversation template
     request.check_function_call_usage(conv_template)
 
@@ -787,12 +793,13 @@ def process_chat_completion_request(
                     "Gemma 4 large templates support plain text chat only"
                 )
 
+    system_messages = []
     for message in request.messages:
         role = message.role
         content = message.content
         if role == "system":
             assert isinstance(content, str)
-            conv_template.system_message = content if content is not None else ""
+            system_messages.append(content)
             if conv_template.reasoning_history_style in ("qwen3_6", "gemma4"):
                 conv_template.render_empty_system_message = True
             continue
@@ -801,6 +808,8 @@ def process_chat_completion_request(
                 message.reasoning_content
             )
         conv_template.messages.append((role, content))
+    if system_messages:
+        conv_template.system_message = "".join(system_messages)
     conv_template.messages.append(("assistant", None))
 
     # - Get the prompt from template, and encode to token ids.
