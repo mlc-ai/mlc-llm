@@ -18,9 +18,9 @@ class ServerMetrics(BaseModel):
     prefill_tokens: int
     output_tokens: int
     end_to_end_latency_s: float
-    prefill_tokens_per_s: float
+    prefill_tokens_per_s: Optional[float] = None
     inter_token_latency_s: float
-    time_per_output_token_s: float
+    time_per_output_token_s: Optional[float] = None
     time_to_first_token_s: Optional[float] = None
 
 
@@ -196,8 +196,8 @@ def pretty_print_report(report: Dict[str, Any]) -> None:  # noqa: UP006
             print(f"{'Output token throughput (tok/s):':<40} {report['output_token_throughput']:<10.2f}")  # noqa: E501
             print(f"{'Output token throughput per GPU (tok/s):':<40} {report['output_token_throughput_per_gpu']:<10.2f}")  # noqa: E501
 
-        if report["num_completed_requests"] == 0:
-            return
+            if report["num_completed_requests"] == 0:
+                return
         ttft = report["time_to_first_token_s"]
         print(" Time to First Token (TTFT, ms) ".center(50, "-"))
         print(f"{'Mean:':<40} {ttft['mean'] * 1000:<10.2f}")
