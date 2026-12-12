@@ -288,12 +288,10 @@ if __name__ == "__main__":
         "Default to True.",
     )
     parser.add_argument(
-        # NOTE: The current implementation of server metrics still has some issues that need fixes,
-        # which makes it not work to include server metrics.
         "--include-server-metrics",
         action="store_true",
         help="Whether to also benchmark the server side request metrics. "
-        "This option is only available when benchmarking MLC server.",
+        "Requires the openai-chat endpoint and an MLC server with --enable-debug.",
     )
     parser.add_argument(
         "--host",

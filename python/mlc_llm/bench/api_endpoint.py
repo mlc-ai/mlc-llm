@@ -67,7 +67,7 @@ class OpenAIChatEndPoint(APIEndPoint):
         payload = request_record.chat_cmpl.model_dump()
         if self.timeout is not None and "timeout" not in payload:
             payload["timeout"] = self.timeout
-        if self.include_server_metrics:
+        if self.include_server_metrics and payload["stream"]:
             if "stream_options" not in payload or payload["stream_options"] is None:
                 payload["stream_options"] = {"include_usage": True}
             else:
@@ -83,6 +83,7 @@ class OpenAIChatEndPoint(APIEndPoint):
         time_to_first_token_s = None
         start_time = time.monotonic()
         server_metrics = None
+        usage = None
 
         try:
             async with self.client.post(self.url, json=payload, headers=self.headers) as response:
@@ -97,6 +98,9 @@ class OpenAIChatEndPoint(APIEndPoint):
                         if raw_data == b"[DONE]":
                             continue
                         data = json.loads(raw_data)
+                        # MLC sends usage in a final chunk with no choices.
+                        if self.include_server_metrics and data.get("usage") is not None:
+                            usage = data["usage"]
                         if not data["choices"]:
                             continue
                         delta = data["choices"][0]["delta"]
@@ -104,38 +108,27 @@ class OpenAIChatEndPoint(APIEndPoint):
                         if content is not None and not time_to_first_token_s:
                             time_to_first_token_s = time.monotonic() - start_time
                             first_chunk_output_str = content
-                        if self.include_server_metrics and data["usage"] is not None:
-                            # fmt: off
-                            server_metrics = ServerMetrics(
-                                input_tokens=data["usage"]["extra"]["prompt_tokens"],
-                                prefill_tokens=data["usage"]["extra"]["prefill_tokens"],
-                                output_tokens=data["usage"]["extra"]["completion_tokens"],
-                                end_to_end_latency_s=data["usage"]["extra"]["end_to_end_latency_s"],
-                                prefill_tokens_per_s=data["usage"]["extra"]["prefill_tokens_per_s"],
-                                inter_token_latency_s=data["usage"]["extra"]["inter_token_latency_s"],
-                                time_per_output_token_s=1 / data["usage"]["extra"]["decode_tokens_per_s"],  # noqa: E501
-                                time_to_first_token_s=data["usage"]["extra"]["ttft_s"],
-                            )
-                            # fmt: on
-
                         if content is not None:
                             generated_text += content
                 else:
                     data = await response.json()
                     generated_text = data["choices"][0]["message"]["content"]
-                    if self.include_server_metrics and data["usage"] is not None:
-                        # fmt: off
-                        server_metrics = ServerMetrics(
-                            input_tokens=data["usage"]["extra"]["prompt_tokens"],
-                            prefill_tokens=data["usage"]["extra"]["prefill_tokens"],
-                            output_tokens=data["usage"]["extra"]["completion_tokens"],
-                            end_to_end_latency_s=data["usage"]["extra"]["end_to_end_latency_s"],
-                            prefill_tokens_per_s=data["usage"]["extra"]["prefill_tokens_per_s"],
-                            inter_token_latency_s=data["usage"]["extra"]["inter_token_latency_s"],
-                            time_per_output_token_s=1 / data["usage"]["extra"]["decode_tokens_per_s"],  # noqa: E501
-                            time_to_first_token_s=data["usage"]["extra"]["ttft_s"],
-                        )
-                        # fmt: on
+                    if self.include_server_metrics:
+                        usage = data.get("usage")
+
+                if usage and usage.get("extra"):
+                    extra = usage["extra"]
+                    decode_rate = extra.get("decode_tokens_per_s")
+                    server_metrics = ServerMetrics(
+                        input_tokens=extra["prompt_tokens"],
+                        prefill_tokens=extra["prefill_tokens"],
+                        output_tokens=extra["completion_tokens"],
+                        end_to_end_latency_s=extra["end_to_end_latency_s"],
+                        prefill_tokens_per_s=extra.get("prefill_tokens_per_s"),
+                        inter_token_latency_s=extra["inter_token_latency_s"],
+                        time_per_output_token_s=1 / decode_rate if decode_rate else None,
+                        time_to_first_token_s=extra["ttft_s"],
+                    )
         except Exception:
             error_msg = "API endpoint errored when sending request: " + traceback.format_exc()
             logger.info(error_msg)
