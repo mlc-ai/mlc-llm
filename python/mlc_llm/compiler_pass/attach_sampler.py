@@ -175,8 +175,9 @@ def _attach_argmax_logits(
 
 
 def _get_argmax_funcs(target: tvm_tirx.target.Target, active_vocab_size: Optional[int]):
-    threads = min(256, get_max_num_threads_per_block(target))
-    assert ARGMAX_CHUNK_SIZE % threads == 0
+    thread_limit = min(256, get_max_num_threads_per_block(target))
+    # Each workgroup must divide the power-of-two chunk evenly.
+    threads = 1 << (thread_limit.bit_length() - 1)
     invalid_index = -1
 
     def lhs_wins(lhs_index, lhs_value, rhs_index, rhs_value):

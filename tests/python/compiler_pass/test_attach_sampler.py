@@ -28,6 +28,7 @@ def _sampler_module(target: tvm_tirx.target.Target) -> tvm_tirx.IRModule:
     "target",
     [
         {"kind": "webgpu"},
+        {"kind": "webgpu", "max_num_threads": 192},
         {"kind": "webgpu", "supports_subgroups": True},
     ],
 )
