@@ -744,6 +744,12 @@ def process_chat_completion_request(
     #  ii. Add the input messages to the conversation template.
     # iii. Add the additional message for the assistant.
     request.check_message_validity()
+    if conv_template.reasoning_history_style in ("lfm3", "qwen3_6", "qwen3_8"):
+        for index, message in enumerate(request.messages[1:], start=1):
+            if message.role == "system":
+                raise error_protocol.BadRequestError(
+                    f"System prompt at position {index} in the message list is invalid."
+                )
     # - Check for function calling usage and update the conversation template
     request.check_function_call_usage(conv_template)
 
