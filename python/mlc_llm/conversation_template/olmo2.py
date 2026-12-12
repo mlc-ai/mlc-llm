@@ -10,11 +10,13 @@ ConvTemplateRegistry.register_conv_template(
         name="olmo2",
         system_template=f"<|system|>\n{MessagePlaceholders.SYSTEM.value}\n",
         system_message="",
+        render_empty_system_message=False,
         roles={
             "user": "<|user|>",
             "assistant": "<|assistant|>",
         },
-        seps=["<|endoftext|>\n"],
+        # The template ends a user turn with "\n" and an assistant turn with EOS + "\n".
+        seps=["\n", "<|endoftext|>\n"],
         role_content_sep="\n",
         role_empty_sep="\n",
         stop_str=["<|endoftext|>"],
