@@ -108,6 +108,11 @@ def build_model_library(
         is_local_model = not model.startswith("HF://") and not model.startswith("https://")
         app_config_model_entry["model_id"] = model_id
         app_config_model_entry["model_lib"] = model_lib
+        with (model_path / "mlc-chat-config.json").open(encoding="utf-8") as file:
+            model_config = json.load(file).get("model_config", {})
+        app_config_model_entry["supports_image_input"] = isinstance(
+            model_config.get("vision_config"), dict
+        )
 
         # - Bundle weight
         if is_local_model and not bundle_weight:

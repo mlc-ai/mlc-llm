@@ -167,6 +167,9 @@ Please make sure all the following files exist in ``./dist/``.
                    └── java
                        └── ...
 
+Each model record in the generated ``mlc-app-config.json`` includes
+``supports_image_input``. Apps can check this flag before offering an image picker.
+
 The model execution logic in mobile GPUs is incorporated into ``libtvm4j_runtime_packed.so``,
 while ``tvm4j_core.jar`` is a lightweight (~60 kb) `Java binding <https://tvm.apache.org/docs/reference/api/javadoc/>`_
 to it. ``dist/lib/mlc4j`` is a gradle subproject that you should include in your app
