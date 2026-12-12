@@ -20,12 +20,15 @@ ConvTemplateRegistry.register_conv_template(
     )
 )
 
-# Gemma 3 Instruction. Same as gemma_instruction but with different stop token id
+# Gemma 3 Instruction. Gemma 3 has no system role: the official chat template
+# prepends the system message to the first user turn, followed by a blank line.
 ConvTemplateRegistry.register_conv_template(
     Conversation(
         name="gemma3_instruction",
-        system_template=f"{MessagePlaceholders.SYSTEM.value}",
+        system_template=f"<start_of_turn>user\n{MessagePlaceholders.SYSTEM.value}\n\n",
         system_message="",
+        render_empty_system_message=False,
+        add_role_after_system_message=False,
         roles={"user": "<start_of_turn>user", "assistant": "<start_of_turn>model"},
         seps=["<end_of_turn>\n"],
         role_content_sep="\n",
