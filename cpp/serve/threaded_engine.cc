@@ -239,7 +239,8 @@ class ThreadedEngineImpl : public ThreadedEngine {
 
   Request CreateRequest(String id, Array<Data> inputs, String generation_cfg_json_str) const {
     json::Object config = json::ParseToJSONObject(generation_cfg_json_str);
-    auto gen_config = GenerationConfig::FromJSON(config, GetDefaultGenerationConfig());
+    auto gen_config =
+        GenerationConfig::FromJSON(config, GetDefaultGenerationConfig(), vocab_size_);
     TVM_FFI_ICHECK(gen_config.IsOk()) << gen_config.UnwrapErr();
     return Request(std::move(id), std::move(inputs), gen_config.Unwrap());
   }
@@ -290,6 +291,7 @@ class ThreadedEngineImpl : public ThreadedEngine {
     background_engine_ = std::move(output.reloaded_engine);
     default_generation_config_ = output.default_generation_cfg;
     complete_engine_config_ = output.completed_engine_config;
+    vocab_size_ = output.vocab_size;
     {
       // Wake up the thread waiting for reload finish.
       std::lock_guard<std::mutex> lock(reload_unload_mutex_);
@@ -326,6 +328,7 @@ class ThreadedEngineImpl : public ThreadedEngine {
   Optional<EngineConfig> complete_engine_config_;
   /*! \brief The default generation config. */
   Optional<GenerationConfig> default_generation_config_;
+  int vocab_size_ = -1;
 
   /*! \brief The mutex ensuring only one thread can access critical regions. */
   std::mutex background_loop_mutex_;

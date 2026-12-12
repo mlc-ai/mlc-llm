@@ -118,7 +118,8 @@ bool JSONFFIEngine::AddRequest(std::string request_json_str, std::string request
   gen_cfg->response_format = request.response_format.value_or(ResponseFormat());
   gen_cfg->debug_config = request.debug_config.value_or(DebugConfig());
 
-  Result<GenerationConfig> res_gen_config = GenerationConfig::Validate(GenerationConfig(gen_cfg));
+  Result<GenerationConfig> res_gen_config =
+      GenerationConfig::Validate(GenerationConfig(gen_cfg), model_config_.vocab_size);
   if (res_gen_config.IsErr()) {
     err_ = res_gen_config.UnwrapErr();
     return false;
