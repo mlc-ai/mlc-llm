@@ -93,16 +93,29 @@ class ImageData(Data):
         import requests
         from PIL import Image
 
-        if url.startswith("data:image"):
-            # The image is encoded in base64 format
-            base64_image = url.split(",")[1]
-            image_data = base64.b64decode(base64_image)
-            image_tensor = Image.open(BytesIO(image_data)).convert("RGB")
-        elif url.startswith("http"):
-            response = requests.get(url, timeout=5)
-            image_tensor = Image.open(BytesIO(response.content)).convert("RGB")
+        from ..protocol.error_protocol import BadRequestError
+
+        if url.startswith("data:image/"):
+            header, separator, payload = url.partition(",")
+            if not separator or not header.endswith(";base64"):
+                raise BadRequestError("Expected a base64 image data URL")
+            try:
+                image_bytes = base64.b64decode(payload, validate=True)
+            except ValueError as err:
+                raise BadRequestError("Invalid base64 in image data URL") from err
+        elif url.startswith(("http://", "https://")):
+            try:
+                image_bytes = requests.get(url, timeout=5).content
+            except requests.exceptions.InvalidURL as err:
+                raise BadRequestError("Invalid image URL") from err
         else:
-            raise ValueError(f"Unsupported image URL format: {url}")
+            raise BadRequestError("Expected an HTTP(S) URL or a base64 image data URL")
+
+        try:
+            with Image.open(BytesIO(image_bytes)) as image:
+                image_tensor = image.convert("RGB")
+        except OSError as err:
+            raise BadRequestError("The image could not be decoded") from err
 
         model_type = config["model_type"]
         image_embed_size = ImageData._compute_embed_size(
