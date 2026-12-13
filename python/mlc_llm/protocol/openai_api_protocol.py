@@ -8,7 +8,7 @@ import time
 from typing import Any, Dict, List, Literal, Optional, Tuple, Union  # noqa: UP035
 
 import shortuuid
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from .conversation_protocol import Conversation
 from .debug_protocol import DebugConfig
@@ -133,6 +133,10 @@ class ModelResponse(BaseModel):
 
 
 class RequestResponseFormat(BaseModel):
+    # model_dump() writes the field name, so it must be accepted too, or a forwarded
+    # request loses its schema.
+    model_config = ConfigDict(populate_by_name=True)
+
     type: Literal["text", "json_object"] = "text"
     json_schema: Optional[str] = Field(default=None, alias="schema")
     """This field is named json_schema instead of schema because BaseModel defines a method called
