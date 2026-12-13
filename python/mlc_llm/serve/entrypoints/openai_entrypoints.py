@@ -134,6 +134,15 @@ async def request_completion(request: CompletionRequest, raw_request: fastapi.Re
     """OpenAI-compatible completion API.
     API reference: https://platform.openai.com/docs/api-reference/completions/create
     """
+    return await handle_completion_request(
+        request, raw_request, request_id=f"cmpl-{engine_utils.random_uuid()}"
+    )
+
+
+async def handle_completion_request(
+    request: CompletionRequest, raw_request: fastapi.Request, request_id: str
+):
+    """Serve a completion request under the given engine request id."""
     # - Check the requested model.
     server_context: ServerContext = ServerContext.current()
     request_final_usage_include_extra = server_context.enable_debug
@@ -148,10 +157,6 @@ async def request_completion(request: CompletionRequest, raw_request: fastapi.Re
             HTTPStatus.BAD_REQUEST,
             message=f'The requested model "{request.model}" is not served.',
         )
-    # FIXME: This is a temporary solution to make sure
-    # prep_recv, remote_send and start_generation process the same request
-    request_id = request.user if request.user is not None else f"cmpl-{engine_utils.random_uuid()}"
-
     # Streaming response.
     if request.stream:
         # We manually get the first response from generator to
@@ -252,11 +257,7 @@ async def request_chat_completion(request: ChatCompletionRequest, raw_request: f
             HTTPStatus.BAD_REQUEST,
             message=f'The requested model "{request.model}" is not served.',
         )
-    # FIXME: This is a temporary solution to make sure
-    # prep_recv, remote_send and start_generation process the same request
-    request_id = (
-        request.user if request.user is not None else f"chatcmpl-{engine_utils.random_uuid()}"
-    )
+    request_id = f"chatcmpl-{engine_utils.random_uuid()}"
 
     # Streaming response.
     if request.stream:

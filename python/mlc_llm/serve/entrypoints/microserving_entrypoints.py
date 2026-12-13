@@ -9,11 +9,20 @@ from mlc_llm.protocol.microserving_protocol import (
     RemoteSendRequest,
     StartGenerateRequest,
 )
-from mlc_llm.protocol.openai_api_protocol import StreamOptions
+from mlc_llm.protocol.openai_api_protocol import CompletionRequest, StreamOptions
+from mlc_llm.serve import engine_utils
 
-from .openai_entrypoints import request_completion
+from .openai_entrypoints import handle_completion_request
 
 app = fastapi.APIRouter()
+
+
+def _get_request_id(request: CompletionRequest) -> str:
+    """The router passes its request id in the "user" field, so that prep_recv,
+    remote_send and start_generate process the same request."""
+    if request.user is not None:
+        return request.user
+    return f"cmpl-{engine_utils.random_uuid()}"
 
 
 ################ MicroServing Endpoints ################
@@ -34,7 +43,7 @@ async def prep_recv(request: PrepRecvRequest, raw_request: fastapi.Request) -> P
     request.stream_options = StreamOptions(include_usage=True)
     request.stream = False
 
-    response = await request_completion(request=request, raw_request=raw_request)
+    response = await handle_completion_request(request, raw_request, _get_request_id(request))
     assert response.usage is not None
     assert response.usage.extra is not None
     assert "prefix_matched_length" in response.usage.extra
@@ -59,7 +68,7 @@ async def remote_send(request: RemoteSendRequest, raw_request: fastapi.Request):
     request.stream_options = StreamOptions(include_usage=True)
     request.stream = False
 
-    await request_completion(request=request, raw_request=raw_request)
+    await handle_completion_request(request, raw_request, _get_request_id(request))
     return {}
 
 
@@ -70,4 +79,4 @@ async def start_generate(request: StartGenerateRequest, raw_request: fastapi.Req
         kind="start_generation",
         kv_window_begin=request.begin,
     )
-    return await request_completion(request=request, raw_request=raw_request)
+    return await handle_completion_request(request, raw_request, _get_request_id(request))

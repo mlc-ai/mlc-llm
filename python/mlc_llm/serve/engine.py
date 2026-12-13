@@ -1340,6 +1340,14 @@ class AsyncMLCEngine(engine_base.MLCEngineBase):
             raise ValueError("The AsyncThreadedEngine has terminated.")
         self.state.async_lazy_init_event_loop()
 
+        if request_id in self.state.async_streamers:
+            # Reject the request without the abort cleanup below, which
+            # would otherwise abort the running request with the same id.
+            raise RuntimeError(
+                f'The request id "{request_id}" already exists. '
+                "Please make sure the request id is unique."
+            )
+
         # Create the request with the given id, input data, generation
         # config and the created callback.
         input_data = engine_utils.convert_prompts_to_data(prompt)
@@ -1347,23 +1355,14 @@ class AsyncMLCEngine(engine_base.MLCEngineBase):
             request_id, input_data, generation_config.model_dump_json(by_alias=True)
         )
 
-        # Create the unique async request stream of the request.
+        # Create the unique async request stream of the request,
+        # and record the stream in the tracker.
         stream = engine_base.AsyncRequestStream()
-        if request_id in self.state.async_streamers:
-            # Report error in the stream if the request id already exists.
-            stream.push(
-                RuntimeError(
-                    f'The request id "{request_id} already exists. '
-                    'Please make sure the request id is unique."'
-                )
-            )
-        else:
-            # Record the stream in the tracker
-            self.state.async_streamers[request_id] = (
-                stream,
-                [TextStreamer(self.tokenizer) for _ in range(generation_config.n)],
-            )
-            self._ffi["add_request"](request)
+        self.state.async_streamers[request_id] = (
+            stream,
+            [TextStreamer(self.tokenizer) for _ in range(generation_config.n)],
+        )
+        self._ffi["add_request"](request)
 
         def abort_request():
             """clean up"""
