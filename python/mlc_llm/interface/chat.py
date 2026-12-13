@@ -263,8 +263,12 @@ class ChatState:
                 )
             except (KeyboardInterrupt, EOFError):
                 break
-            if prompt[:4] == "/set":
-                overrides = ChatCompletionOverride.from_str(prompt.split()[1])
+            parts = prompt.split(maxsplit=1)
+            if parts and parts[0] == "/set":
+                if len(parts) == 1:
+                    _print_help_str()
+                    continue
+                overrides = ChatCompletionOverride.from_str(parts[1])
                 for key, value in dataclasses.asdict(overrides).items():
                     if value is not None:
                         setattr(self.overrides, key, value)
