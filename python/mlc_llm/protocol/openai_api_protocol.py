@@ -22,6 +22,17 @@ CHAT_COMPLETION_MAX_TOP_LOGPROBS = 20
 COMPLETION_MAX_TOP_LOGPROBS = 5
 
 
+def check_stop_strings(
+    stop: Optional[Union[str, List[str]]],  # noqa: UP006
+) -> Optional[Union[str, List[str]]]:  # noqa: UP006
+    """Check that the stop string and every string in a stop list are non-empty."""
+    if stop is not None:
+        stop_list = [stop] if isinstance(stop, str) else stop
+        if any(len(stop_str) == 0 for stop_str in stop_list):
+            raise ValueError("Stop string cannot be empty.")
+    return stop
+
+
 class ListResponse(BaseModel):
     object: str = "list"
     data: List[Any]  # noqa: UP006
@@ -192,6 +203,15 @@ class CompletionRequest(BaseModel):
                 )
         return logit_bias_value
 
+    @field_validator("stop")
+    @classmethod
+    def check_stop(
+        cls,
+        stop_value: Optional[Union[str, List[str]]],  # noqa: UP006
+    ) -> Optional[Union[str, List[str]]]:  # noqa: UP006
+        """Check that every stop string is non-empty."""
+        return check_stop_strings(stop_value)
+
     @model_validator(mode="after")
     def check_logprobs(self) -> "CompletionRequest":
         """Check if the logprobs requirements are valid."""
@@ -313,6 +333,15 @@ class ChatCompletionRequest(BaseModel):
                     f"{bias} is given for token id {token_id}"
                 )
         return logit_bias_value
+
+    @field_validator("stop")
+    @classmethod
+    def check_stop(
+        cls,
+        stop_value: Optional[Union[str, List[str]]],  # noqa: UP006
+    ) -> Optional[Union[str, List[str]]]:  # noqa: UP006
+        """Check that every stop string is non-empty."""
+        return check_stop_strings(stop_value)
 
     @model_validator(mode="after")
     def check_logprobs(self) -> "ChatCompletionRequest":
