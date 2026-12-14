@@ -218,8 +218,7 @@ def check_openai_stream_response(
                 assert finish_reason == "length"
 
 
-def expect_error(response_str: str, msg_prefix: Optional[str] = None):
-    response = json.loads(response_str)
+def expect_error(response: dict, msg_prefix: Optional[str] = None):
     assert response["object"] == "error"
     assert isinstance(response["message"], str)
     if msg_prefix is not None:
