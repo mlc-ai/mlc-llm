@@ -38,7 +38,7 @@ def extract_ground_truth(text: str) -> str:
 
 def strict_extract_answer(text: str) -> str:
     """Strictly extract the answer from the text."""
-    return extract_answer(text, re.compile(r"The answer is \$?(\-?[0-9\.\,]+)."), 0)
+    return extract_answer(text, re.compile(r"The answer is \$?(-?[0-9.,]+)"), 0)
 
 
 def flexible_extract_answer(text: str) -> str:
