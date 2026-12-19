@@ -249,8 +249,11 @@ class Conversation(BaseModel):
 
         prompt = _combine_consecutive_messages(message_list)
 
-        if self.reasoning_history_style not in ("lfm3", "qwen3_6", "qwen3_8", "gemma4") and not any(
-            isinstance(item, data.ImageData) for item in message_list
+        if (
+            prompt
+            and isinstance(prompt[0], str)
+            and self.reasoning_history_style not in ("lfm3", "qwen3_6", "qwen3_8", "gemma4")
+            and not any(isinstance(item, data.ImageData) for item in message_list)
         ):
             # Replace the last function string placeholder with actual function string
             prompt[0] = self.function_string.join(
