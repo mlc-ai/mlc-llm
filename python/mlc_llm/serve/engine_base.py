@@ -906,8 +906,11 @@ def process_chat_completion_stream_output(
                 delta_output.finish_reason if not use_function_calling else "tool_calls"
             )
             finish_reason_updated = True
-        if not finish_reason_updated and delta_output.delta_text == "":
-            # Ignore empty delta text when finish reason is not updated.
+        if (
+            not finish_reason_updated
+            and not delta_output.delta_text
+            and not delta_output.delta_logprob_json_strs
+        ):
             engine_state.record_event(request_id, event="skip empty delta text")
             continue
 
@@ -1130,8 +1133,11 @@ def process_completion_stream_output(
         if delta_output.finish_reason is not None and finish_reasons[i] is None:
             finish_reasons[i] = delta_output.finish_reason
             finish_reason_updated = True
-        if not finish_reason_updated and delta_output.delta_text == "":
-            # Ignore empty delta text when finish reason is not updated.
+        if (
+            not finish_reason_updated
+            and not delta_output.delta_text
+            and not delta_output.delta_logprob_json_strs
+        ):
             continue
 
         if delta_output.delta_logprob_json_strs is not None:
