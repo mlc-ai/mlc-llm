@@ -44,7 +44,9 @@ class ConfigBase:
         cfg : ConfigClass
             An instance of the config object.
         """
-        field_names = [field.name for field in dataclasses.fields(cls)]
+        field_names = {
+            field.name for field in dataclasses.fields(cls) if field.init and field.name != "kwargs"
+        }
         fields = {k: v for k, v in source.items() if k in field_names}
         kwargs = {k: v for k, v in source.items() if k not in field_names}
         return cls(**fields, kwargs=kwargs)
@@ -78,7 +80,7 @@ class ConfigBase:
             A dictionary representation of the config object.
         """
         result = dataclasses.asdict(self)
-        result.pop("kwargs")
+        result.pop("kwargs", None)
         return result
 
 
@@ -105,6 +107,8 @@ class ConfigOverrideBase:
             else:
                 logger.info(f"Overriding {bold(key)} from {updated[key]} to {value}")
                 updated[key] = value
+        if isinstance(config, ConfigBase) and hasattr(config, "kwargs"):
+            updated = {**config.kwargs, **updated}
         return type(config).from_dict(updated)
 
 
