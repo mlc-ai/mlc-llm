@@ -81,6 +81,13 @@ ModelMetadata ModelMetadata::FromJSON(const tvm::ffi::json::Object& metadata,
   result.quantization = json::Lookup<std::string>(metadata, "quantization");
   result.context_window_size = json::Lookup<int64_t>(metadata, "context_window_size");
   result.prefill_chunk_size = json::Lookup<int64_t>(metadata, "prefill_chunk_size");
+  if (metadata.count("max_verify_tokens")) {
+    result.max_verify_tokens = json::Lookup<int64_t>(metadata, "max_verify_tokens");
+    TVM_FFI_CHECK(
+        result.max_verify_tokens > 0 && result.max_verify_tokens <= result.prefill_chunk_size,
+        ValueError)
+        << "max_verify_tokens must be positive and no greater than prefill_chunk_size";
+  }
   result.max_batch_size = json::Lookup<int64_t>(metadata, "max_batch_size");
   if (metadata.count("sliding_window_size"))
     result.sliding_window_size = json::Lookup<int64_t>(metadata, "sliding_window_size");

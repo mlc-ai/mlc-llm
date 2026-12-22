@@ -109,7 +109,7 @@ def _mlc_llm_pipeline(
                 # Phase 0. Add additional information for compilation and remove unused Relax func
                 DispatchKVCacheCreation(target, flashinfer, metadata),
                 AttachSoftmaxWithTemperature(target, metadata),
-                AttachVariableBounds(variable_bounds),
+                AttachVariableBounds(variable_bounds, metadata.get("max_verify_tokens")),
                 AttachCUDAGraphSymbolicCaptureHints(cuda_graph_symbolic_capture_hints),
                 AttachPipelineParallelStages(metadata["pipeline_parallel_stages"]),
                 AttachLogitProcessFunc(target),
