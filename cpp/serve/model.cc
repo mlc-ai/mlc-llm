@@ -9,6 +9,7 @@
 #include <tvm/ffi/reflection/registry.h>
 
 #include <fstream>
+#include <numeric>
 #include <unordered_set>
 
 #include "../support/device.h"
@@ -708,12 +709,7 @@ class ModelImpl : public ModelObj {
                      const std::vector<int32_t>& token_ids) final {
     TVM_FFI_ICHECK(!seq_ids.empty());
     TVM_FFI_ICHECK_EQ(seq_ids.size(), lengths.size());
-    int num_sequences = seq_ids.size();
-    int total_length = 0;
-    for (int i = 0; i < num_sequences; ++i) {
-      total_length += lengths[i];
-    }
-    TVM_FFI_ICHECK_EQ(total_length, token_tree_parent_ptr.size());
+    int64_t total_length = GetVerifyLength(lengths, token_tree_parent_ptr);
 
     NVTXScopedRange nvtx_scope("BatchVerify num_tokens=" + std::to_string(total_length));
 
@@ -804,12 +800,7 @@ class ModelImpl : public ModelObj {
                                     const std::vector<int64_t>& token_tree_parent_ptr) final {
     TVM_FFI_ICHECK(!seq_ids.empty());
     TVM_FFI_ICHECK_EQ(seq_ids.size(), lengths.size());
-    int num_sequences = seq_ids.size();
-    int total_length = 0;
-    for (int i = 0; i < num_sequences; ++i) {
-      total_length += lengths[i];
-    }
-    TVM_FFI_ICHECK_EQ(total_length, token_tree_parent_ptr.size());
+    int64_t total_length = GetVerifyLength(lengths, token_tree_parent_ptr);
     NVTXScopedRange nvtx_scope("BatchVerifyToLastHidden num_tokens=" +
                                std::to_string(total_length));
 
@@ -1245,6 +1236,16 @@ class ModelImpl : public ModelObj {
     this->attention_sink_size_ = std::max(this->attention_sink_size_, 0);
     this->vocab_size_ = json::Lookup<int64_t>(config, "vocab_size");
     this->model_type_ = json::Lookup<std::string>(config, "model_type");
+  }
+
+  int64_t GetVerifyLength(const std::vector<int>& lengths,
+                          const std::vector<int64_t>& token_tree_parent_ptr) const {
+    int64_t total_length = std::accumulate(lengths.begin(), lengths.end(), int64_t{0});
+    TVM_FFI_ICHECK_EQ(total_length, token_tree_parent_ptr.size());
+    TVM_FFI_CHECK(ft_.model_metadata_.CanVerify(total_length), ValueError)
+        << "Packed verification length " << total_length
+        << " exceeds max_verify_tokens=" << ft_.model_metadata_.max_verify_tokens;
+    return total_length;
   }
 
   /*! \brief Check the token ids that a token-aware function takes for its embeddings. */

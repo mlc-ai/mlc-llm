@@ -116,6 +116,12 @@ def main(argv):
         help=HELP["overrides"] + ' (default: "%(default)s")',
     )
     parser.add_argument(
+        "--max-verify-tokens",
+        type=int,
+        help="Maximum packed tokens per speculative verification, including one root per "
+        "request and every draft tree node. Defaults to the prefill chunk size.",
+    )
+    parser.add_argument(
         "--debug-dump",
         type=partial(_parse_dir, auto_create=True),
         default=None,
@@ -149,4 +155,5 @@ def main(argv):
         output=parsed.output,
         overrides=parsed.overrides,
         debug_dump=parsed.debug_dump,
+        max_verify_tokens=parsed.max_verify_tokens,
     )

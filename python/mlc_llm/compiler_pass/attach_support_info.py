@@ -1,7 +1,7 @@
 """A couple of passes that simply supportive information onto the IRModule."""
 
 from math import lcm
-from typing import Any, Dict, List  # noqa: UP035
+from typing import Any, Dict, List, Optional  # noqa: UP035
 
 import tvm_tirx
 from tvm import relax
@@ -14,16 +14,37 @@ from tvm_tirx.ir import Op
 class AttachVariableBounds:
     """Attach variable bounds to each Relax function, which primarily helps with memory planning."""
 
-    def __init__(self, variable_bounds: Dict[str, int]):  # noqa: UP006
+    def __init__(
+        self,
+        variable_bounds: Dict[str, int],  # noqa: UP006
+        max_verify_tokens: Optional[int] = None,
+    ):
         # Specifically for RWKV workloads, which contains -1 max_seq_len
         self.variable_bounds = {k: v for k, v in variable_bounds.items() if v > 0}
+        self.verify_bounds = self.variable_bounds
+        if max_verify_tokens is not None:
+            chunk_size = self.variable_bounds.get("seq_len", 0)
+            if type(max_verify_tokens) is not int or not 1 <= max_verify_tokens <= chunk_size:
+                raise ValueError(
+                    f"max_verify_tokens must be an integer between 1 and prefill_chunk_size "
+                    f"({chunk_size}), got {max_verify_tokens}"
+                )
+            self.verify_bounds = {**self.variable_bounds, "seq_len": max_verify_tokens}
         self.non_negative_var = ["vocab_size"]
 
     def transform_module(self, mod: IRModule, _ctx: tvm_tirx.transform.PassContext) -> IRModule:
         """Entrypoint"""
         for g_var, func in mod.functions_items():
             if isinstance(func, relax.Function):
-                mod[g_var] = func.with_attr("tir_var_upper_bound", self.variable_bounds).with_attr(
+                # Verification returns a row for every packed token, unlike chunked prefill.
+                bounds = self.variable_bounds
+                if g_var.name_hint in (
+                    "batch_verify",
+                    "batch_verify_tokens",
+                    "batch_verify_to_last_hidden_states",
+                ):
+                    bounds = self.verify_bounds
+                mod[g_var] = func.with_attr("tir_var_upper_bound", bounds).with_attr(
                     "tir_non_negative_var", self.non_negative_var
                 )
         return mod

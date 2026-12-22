@@ -88,6 +88,7 @@ struct ModelMetadata {
   std::string quantization;
   int64_t context_window_size;
   int64_t prefill_chunk_size;
+  int64_t max_verify_tokens = 0;
   int64_t max_batch_size;
   int64_t sliding_window_size;
   int64_t tensor_parallel_shards;
@@ -103,6 +104,11 @@ struct ModelMetadata {
   std::string embedding_model_type;
   std::string embedding_pooling_strategy;
   bool embedding_normalize = false;
+
+  /*! \brief Older libraries have no separate limit on packed verification tokens. */
+  bool CanVerify(int64_t num_tokens) const {
+    return max_verify_tokens == 0 || num_tokens <= max_verify_tokens;
+  }
 
   static ModelMetadata FromJSON(const tvm::ffi::json::Object& json_str,
                                 const tvm::ffi::json::Object& model_config);

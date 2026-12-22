@@ -12,6 +12,7 @@
 #include <tvm/runtime/logging.h>
 #include <xgrammar/xgrammar.h>
 
+#include <algorithm>
 #include <cstdlib>
 #include <functional>
 #include <numeric>
@@ -973,7 +974,19 @@ class EngineImpl : public Engine {
     }
     TVM_FFI_ICHECK(inferrable_cfg.prefill_chunk_size.has_value());
     TVM_FFI_ICHECK(inferrable_cfg.max_history_size.has_value());
-    return TResult::Ok(EngineConfig::FromJSONAndInferredConfig(config, inferrable_cfg));
+    EngineConfig engine_config = EngineConfig::FromJSONAndInferredConfig(config, inferrable_cfg);
+    if (engine_config->speculative_mode != SpeculativeMode::kDisable) {
+      const ModelMetadata& target = model_metadata.front();
+      int64_t required =
+          std::min<int64_t>(engine_config->max_num_sequence, engine_config->prefill_chunk_size);
+      if (!target.CanVerify(required)) {
+        return TResult::Error("Speculative decoding can verify up to " + std::to_string(required) +
+                              " tokens, but the target model was compiled with max_verify_tokens=" +
+                              std::to_string(target.max_verify_tokens) +
+                              ". Recompile the target model with a larger --max-verify-tokens.");
+      }
+    }
+    return TResult::Ok(std::move(engine_config));
   }
 
   /*! \brief Set the maximum threading backend concurrency. */

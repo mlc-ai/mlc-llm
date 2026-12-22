@@ -1091,6 +1091,37 @@ Note that ``MODEL`` is a positional argument. Arguments wrapped with ``[ ]`` are
                                             ``tensor_parallel_shards``. Meanwhile, model config could be explicitly specified via details
                                             knobs, e.g. ``--overrides "context_window_size=1024;prefill_chunk_size=128"``.
 
+--max-verify-tokens N                       Limit the number of packed tokens in one speculative verification call.
+                                            The default is the effective prefill chunk size.
+
+Planning memory for speculative verification
+-------------------------------------------
+
+During speculative decoding the target model returns logits for every verified
+position. Planning this buffer for a 2048-token prefill chunk with a vocabulary
+of 32768 takes 256 MiB for FP32 logits alone. If the engine verifies at most
+eight positions per call, the corresponding buffer needs only 1 MiB.
+
+To keep long prompt chunks while limiting verification, add these options
+when compiling the target model:
+
+.. code-block:: shell
+
+   --overrides "prefill_chunk_size=2048;max_batch_size=8" --max-verify-tokens 8
+
+Choose a positive limit no larger than the effective
+prefill chunk size. Count one root and all draft nodes for each request in
+the batch. Two requests with three draft tokens each need eight positions.
+For a tree, count every node across all branches.
+
+Use a matching runtime for libraries built with this option. Older runtimes
+ignore the new metadata field. The serving engine checks that the smaller
+of its ``max_num_sequence`` and
+``prefill_chunk_size`` fits the compiled limit when speculative decoding is
+enabled. Direct VM callers must respect the same packed length limit. The
+option applies to the verification entry points only. Prefill, decode and
+separate calls to ``get_logits`` retain their original memory plans.
+
 Qwen3.5 projection accumulation
 ------------------------------
 
