@@ -50,7 +50,9 @@ def _gating_topk_init_local_top_k(k_val, dtype, local_top_k, local_top_k_index):
 
 
 def _gating_topk_process_value(k_val, x, local_top_k, local_top_k_index, vi, vk):
-    if_frames = [T.if_(x[vi, vk] > local_top_k[i]) for i in range(k_val)]
+    if_frames = [
+        T.if_(T.Or(local_top_k_index[i] == -1, x[vi, vk] > local_top_k[i])) for i in range(k_val)
+    ]
     then_frames = [T.then_() for _ in range(k_val)]
     else_frames = [T.else_() for _ in range(k_val - 1)]
     for i in range(k_val):
