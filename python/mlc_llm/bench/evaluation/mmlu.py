@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional  # noqa: UP035
 
 import numpy as np
-import tqdm
+import tqdm.asyncio
 
 from mlc_llm import AsyncMLCEngine
 
@@ -110,8 +110,7 @@ async def send_request(
                 stream=False,
                 max_tokens=1,
                 temperature=1.0,
-                logprobs=True,
-                top_logprobs=5,
+                logprobs=5,
             )
 
     for prompt in prompts:
@@ -153,12 +152,7 @@ async def evaluate(
 
         assert len(responses) == len(tests)
         for response, test in zip(responses, tests):
-            token_logprobs = {}
-            logprobs = response.choices[0].logprobs.content[0].top_logprobs
-            for logprob in logprobs:
-                if logprob.token not in token_logprobs:
-                    token_logprobs[logprob.token] = logprob.logprob
-
+            token_logprobs = response.choices[0].logprobs.top_logprobs[0]
             abcd_logprobs = {}
             for choice in ["A", "B", "C", "D"]:
                 abcd_logprobs[choice] = token_logprobs[choice] if choice in token_logprobs else -100
