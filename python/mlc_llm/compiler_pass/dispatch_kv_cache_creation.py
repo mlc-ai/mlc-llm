@@ -201,6 +201,8 @@ class DispatchKVCacheCreation:
             not self.flashinfer
             or self.target.kind.name != "cuda"
             or str(kwargs["dtype"]) not in ["float16", "bfloat16"]
+            or kwargs["qk_head_dim"] not in [64, 128, 256]
+            or kwargs["v_head_dim"] not in [64, 128, 256]
             or (
                 kwargs["rope_mode"] == RopeMode.INLINE
                 and (
