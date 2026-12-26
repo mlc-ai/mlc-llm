@@ -8,7 +8,7 @@ import time
 from typing import Any, Dict, List, Literal, Optional, Tuple, Union  # noqa: UP035
 
 import shortuuid
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import AliasChoices, BaseModel, Field, field_validator, model_validator
 
 from .conversation_protocol import Conversation
 from .debug_protocol import DebugConfig
@@ -273,7 +273,9 @@ class ChatCompletionRequest(BaseModel):
     logprobs: bool = False
     top_logprobs: int = 0
     logit_bias: Optional[Dict[int, float]] = None  # noqa: UP006
-    max_tokens: Optional[int] = None
+    max_tokens: Optional[int] = Field(
+        default=None, validation_alias=AliasChoices("max_tokens", "max_completion_tokens")
+    )
     n: int = 1
     seed: Optional[int] = None
     stop: Optional[Union[str, List[str]]] = None  # noqa: UP006
