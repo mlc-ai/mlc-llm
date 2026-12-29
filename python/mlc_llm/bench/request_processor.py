@@ -235,21 +235,22 @@ class MetricAnalyzer(RequestProcessor):
                     request_record.first_chunk_output_str, add_special_tokens=False
                 )
             )
-            if metrics.output_tokens <= first_chunk_output_tokens:
+            if metrics.output_tokens == 0:
                 metrics.success = False
-                request_record.error_msg = (
-                    f"Total output token num ({metrics.output_tokens}) equals "
-                    f'the first chunk output token. Output text "{request_record.output_str}", '
-                    f'first chunk output text "{request_record.first_chunk_output_str}"'
-                )
+                request_record.error_msg = "No output tokens."
                 continue
             assert metrics.input_tokens > 0, "Invalid prompt tokens"
             metrics.inter_token_latency_s = metrics.end_to_end_latency_s / metrics.output_tokens
             if metrics.time_to_first_token_s is None:
                 metrics.time_to_first_token_s = 0
+            # A single chunk or a token merge across the chunk boundary can
+            # leave no measurable decode interval. Only TPOT is unavailable.
+            remaining_tokens = metrics.output_tokens - first_chunk_output_tokens
             metrics.time_per_output_token_s = (
-                metrics.end_to_end_latency_s - metrics.time_to_first_token_s
-            ) / (metrics.output_tokens - first_chunk_output_tokens)
+                (metrics.end_to_end_latency_s - metrics.time_to_first_token_s) / remaining_tokens
+                if remaining_tokens > 0
+                else None
+            )
             updated_records.append(request_record)
         return updated_records
 
