@@ -112,7 +112,7 @@ class SampleRequests(RequestProcessor):
             random.shuffle(records)
         remaining = self.num_requests
         samples: List[RequestRecord] = []  # noqa: UP006
-        for grouped_request_record in grouped_request_records:
+        for grouped_request_record in records:
             num_used_requests = min(len(grouped_request_record.records), remaining)
             samples += grouped_request_record.records[:num_used_requests]
             remaining -= num_used_requests
@@ -630,7 +630,11 @@ def create_pipelines(
             pipelines.append(
                 SequentialProcessor(
                     LogMessage(f"Fixing number of concurrent requests: {num_concurrent_requests}"),
-                    SampleRequests(args.num_requests + num_warmup_requests),
+                    SampleRequests(
+                        args.num_requests
+                        if dataset.require_fake_warmup
+                        else args.num_requests + num_warmup_requests
+                    ),
                     AttachModelName(args.tokenizer),
                     AttachStreamFlag(args.stream),
                     AttachSamplingOptions(args.temperature, args.top_p, args.ignore_eos),
