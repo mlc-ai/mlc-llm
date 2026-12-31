@@ -44,15 +44,20 @@ public class MLCEngine {
             jsonFFIEngine: JSONFFIEngine,
             request: ChatCompletionRequest
         ) -> AsyncStream<ChatCompletionStreamResponse> {
+            if Task.isCancelled {
+                return AsyncStream { $0.finish() }
+            }
             let encoder = JSONEncoder()
             let data = try! encoder.encode(request)
             let jsonRequest = String(data: data, encoding: .utf8)!
             // generate a UUID for the request
             let requestID = UUID().uuidString
             let stream = AsyncStream(ChatCompletionStreamResponse.self) { continuation in
-                continuation.onTermination = { termination in
+                continuation.onTermination = { [weak self] termination in
                     if termination == .cancelled {
-                        jsonFFIEngine.abort(requestID);
+                        Task {
+                            await self?.cancelRequest(jsonFFIEngine: jsonFFIEngine, requestID: requestID)
+                        }
                     }
                 }
                 // store continuation map for further callbacks
@@ -63,6 +68,14 @@ public class MLCEngine {
                 jsonFFIEngine.chatCompletion(jsonRequest, requestID: requestID)
             }
             return stream
+        }
+
+        private func cancelRequest(jsonFFIEngine: JSONFFIEngine, requestID: String) {
+            // Abort removes the FFI request and may suppress its final usage callback.
+            // Remove the Swift request here instead of waiting for that callback.
+            if self.requestStateMap.removeValue(forKey: requestID) != nil {
+                jsonFFIEngine.abort(requestID)
+            }
         }
 
         func streamCallback(result: String?) {
@@ -174,6 +187,7 @@ public class MLCEngine {
     private let jsonFFIEngine: JSONFFIEngine;
     public let chat : Chat;
     private var threads = Array<Thread>();
+    private let streamBackTask: Task<Void, Never>
 
     public init() {
         let state_ = EngineState();
@@ -183,10 +197,18 @@ public class MLCEngine {
         self.jsonFFIEngine = jsonFFIEngine_
         self.state = state_
 
-        // note: closure do not capture self
-        jsonFFIEngine_.initBackgroundEngine {
-            [state_](result : String?) -> Void in
-            state_.streamCallback(result: result)
+        // FFI invokes the callback from a background thread or inline on request errors.
+        // Queue every batch and use a single actor-isolated consumer to preserve order.
+        // Waiting synchronously for the actor would deadlock on inline error callbacks.
+        let callbacks = AsyncStream(String?.self, bufferingPolicy: .unbounded) { continuation in
+            jsonFFIEngine_.initBackgroundEngine { result in
+                continuation.yield(result)
+            }
+        }
+        self.streamBackTask = Task { [state_] in
+            for await result in callbacks {
+                await state_.streamCallback(result: result)
+            }
         }
         let backgroundWorker = BackgroundWorker { [jsonFFIEngine_] in
             Thread.setThreadPriority(1)
@@ -205,6 +227,7 @@ public class MLCEngine {
     }
 
     deinit {
+        streamBackTask.cancel()
         jsonFFIEngine.exitBackgroundLoop()
     }
 
